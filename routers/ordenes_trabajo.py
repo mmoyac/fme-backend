@@ -14,6 +14,7 @@ from schemas.orden_trabajo import (
     OtEtapaTipoCreate, OtEtapaTipoUpdate, OtEtapaTipoResponse,
     OrdenTrabajoCreate, OrdenTrabajoUpdate, OrdenTrabajoResponse, OrdenTrabajoListResponse,
     AvanzarEtapaRequest, CerrarOTRequest,
+    OtItemCreate, OtItemCantidadUpdate,
 )
 from routers.auth import get_current_active_user
 from utils.permisos import verificar_rol, bloquear_roles, ROLES_ADMIN
@@ -407,6 +408,168 @@ def actualizar_orden_trabajo(
 
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(ot, field, value)
+    db.commit()
+    return _ot_query(db, current_user.tenant_id).filter(models.OrdenTrabajo.id == ot.id).first()
+
+
+# --------------------------------------------------
+# ÍTEMS DE UNA OT EXISTENTE (change edit-items-orden-trabajo)
+# --------------------------------------------------
+
+def _ot_editable(db: Session, ot_id: int, current_user):
+    """Carga la OT del tenant y valida que sus ítems se puedan editar.
+    Devuelve (ot, op) donde op es la OrdenProduccion vinculada o None."""
+    bloquear_roles(current_user)  # rol produccion solo finaliza (no edita OT)
+    ot = db.query(models.OrdenTrabajo).filter(
+        models.OrdenTrabajo.id == ot_id,
+        models.OrdenTrabajo.tenant_id == current_user.tenant_id,
+    ).first()
+    if not ot:
+        raise HTTPException(status_code=404, detail="Orden de Trabajo no encontrada")
+    if ot.tipo_ot and ot.tipo_ot.codigo == "OP":
+        verificar_rol(current_user, ROLES_ADMIN)
+    if ot.estado_ot.es_final:
+        raise HTTPException(status_code=400, detail=f"No se pueden editar los ítems de una OT {ot.estado_ot.nombre.lower()}")
+    op = ot.op
+    if op and op.estado != "PLANIFICADA":
+        raise HTTPException(
+            status_code=400,
+            detail=f"La Orden de Producción #{op.id} está {op.estado.lower()}; la producción ya no se puede modificar",
+        )
+    return ot, op
+
+
+def _fmt_cant(valor) -> str:
+    """20.000 → '20', 2.500 → '2.5'."""
+    return f"{float(valor):.3f}".rstrip("0").rstrip(".")
+
+
+def _detalle_op(op, producto_id: int):
+    if not op:
+        return None
+    return next((d for d in op.detalles if d.producto_id == producto_id), None)
+
+
+def _item_de_ot(db: Session, ot, item_id: int):
+    item = db.query(models.OtItem).filter(
+        models.OtItem.id == item_id, models.OtItem.ot_id == ot.id
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Ítem no encontrado en esta OT")
+    return item
+
+
+def _log_item(db: Session, ot, accion: str, detalle: str, current_user):
+    db.add(models.OtLog(
+        ot_id=ot.id,
+        accion=accion,
+        etapa_id=ot.etapa_actual_id,
+        usuario_id=current_user.id,
+        detalle=detalle,
+    ))
+
+
+@router.post("/{ot_id}/items", response_model=OrdenTrabajoResponse)
+def agregar_item_ot(
+    ot_id: int,
+    data: OtItemCreate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_active_user),
+):
+    """Agrega un producto a una OT editable (y a su OP vinculada)."""
+    ot, op = _ot_editable(db, ot_id, current_user)
+
+    producto = db.query(models.Producto).filter(
+        models.Producto.id == data.producto_id,
+        models.Producto.tenant_id == current_user.tenant_id,
+        models.Producto.activo == True,
+    ).first()
+    if not producto:
+        raise HTTPException(status_code=400, detail="Producto no encontrado o inactivo")
+    if any(i.producto_id == data.producto_id for i in ot.items):
+        raise HTTPException(status_code=400, detail=f"{producto.nombre} ya está en la OT; edite su cantidad")
+
+    db.add(models.OtItem(
+        ot_id=ot.id,
+        producto_id=data.producto_id,
+        unidad_medida_id=data.unidad_medida_id,
+        cantidad=data.cantidad,
+        notas=data.notas,
+    ))
+
+    if op:
+        unidad_id = data.unidad_medida_id or producto.unidad_medida_id
+        if not unidad_id:
+            unidad_default = db.query(models.UnidadMedida).filter(models.UnidadMedida.activo == True).first()
+            unidad_id = unidad_default.id if unidad_default else None
+        if not unidad_id:
+            raise HTTPException(status_code=500, detail="No hay unidad de medida disponible para la OP")
+        db.add(models.DetalleOrdenProduccion(
+            orden_id=op.id,
+            producto_id=data.producto_id,
+            unidad_medida_id=unidad_id,
+            cantidad_programada=data.cantidad,
+        ))
+
+    _log_item(db, ot, "ITEM_AGREGADO", f"Se agregó {producto.nombre} (×{_fmt_cant(data.cantidad)})", current_user)
+    db.commit()
+    return _ot_query(db, current_user.tenant_id).filter(models.OrdenTrabajo.id == ot.id).first()
+
+
+@router.put("/{ot_id}/items/{item_id}", response_model=OrdenTrabajoResponse)
+def editar_item_ot(
+    ot_id: int,
+    item_id: int,
+    data: OtItemCantidadUpdate,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_active_user),
+):
+    """Cambia la cantidad (y notas) de un ítem de una OT editable, sincronizando la OP."""
+    ot, op = _ot_editable(db, ot_id, current_user)
+    item = _item_de_ot(db, ot, item_id)
+
+    anterior = item.cantidad
+    item.cantidad = data.cantidad
+    if data.notas is not None:
+        item.notas = data.notas
+
+    detalle = f"{item.producto.nombre}: {_fmt_cant(anterior)} → {_fmt_cant(data.cantidad)}"
+    det_op = _detalle_op(op, item.producto_id)
+    if det_op:
+        det_op.cantidad_programada = data.cantidad
+    elif op:
+        detalle += f" (sin detalle correspondiente en OP #{op.id})"
+
+    _log_item(db, ot, "ITEM_MODIFICADO", detalle, current_user)
+    db.commit()
+    return _ot_query(db, current_user.tenant_id).filter(models.OrdenTrabajo.id == ot.id).first()
+
+
+@router.delete("/{ot_id}/items/{item_id}", response_model=OrdenTrabajoResponse)
+def quitar_item_ot(
+    ot_id: int,
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_active_user),
+):
+    """Quita un ítem de una OT editable (y su detalle en la OP). No permite dejarla vacía."""
+    ot, op = _ot_editable(db, ot_id, current_user)
+    item = _item_de_ot(db, ot, item_id)
+    if len(ot.items) <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede quitar el único ítem de la OT; si ya no se necesita, cancele la OT",
+        )
+
+    detalle = f"Se quitó {item.producto.nombre} (×{_fmt_cant(item.cantidad)})"
+    det_op = _detalle_op(op, item.producto_id)
+    if det_op:
+        op.detalles.remove(det_op)
+    elif op:
+        detalle += f" (sin detalle correspondiente en OP #{op.id})"
+
+    ot.items.remove(item)
+    _log_item(db, ot, "ITEM_QUITADO", detalle, current_user)
     db.commit()
     return _ot_query(db, current_user.tenant_id).filter(models.OrdenTrabajo.id == ot.id).first()
 

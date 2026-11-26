@@ -2171,6 +2171,10 @@ class OrdenTrabajo(Base):
     log = relationship("OtLog", back_populates="ot", cascade="all, delete-orphan",
                        order_by="OtLog.created_at")
 
+    @property
+    def op_estado(self):
+        return self.op.estado if self.op else None
+
 
 class OtItem(Base):
     """Ítem de una Orden de Trabajo: producto + cantidad a producir/ejecutar."""

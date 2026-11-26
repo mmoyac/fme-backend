@@ -29,6 +29,18 @@ def _afecta_inventario(prod) -> bool:
         return True
     return bool(getattr(tipo, "afecta_inventario", True))
 
+
+def _receta_activa(producto):
+    """Receta vigente del producto: la activa más reciente. Al editar una receta se crea una
+    nueva y las anteriores quedan con activa=False; producto.recetas no tiene orden garantizado,
+    así que recetas[0] podía devolver una versión antigua (incluso sin ingredientes)."""
+    if not producto or not producto.tiene_receta or not producto.recetas:
+        return None
+    activas = [r for r in producto.recetas if r.activa]
+    if not activas:
+        return None
+    return max(activas, key=lambda r: r.id)
+
 # Endpoint para chequeo de insumos en tiempo real
 @router.get("/chequear-insumos")
 def chequear_insumos_producto(
@@ -43,9 +55,9 @@ def chequear_insumos_producto(
     Retorna lista de insumos requeridos y faltantes.
     """
     producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
-    if not producto or not producto.tiene_receta or not producto.recetas:
+    receta = _receta_activa(producto)
+    if not receta:
         return {"ok": True, "insumos": [], "errores": []}
-    receta = producto.recetas[0]
     rendimiento = float(receta.rendimiento)
     if rendimiento == 0:
         return {"ok": True, "insumos": [], "errores": []}
@@ -215,8 +227,8 @@ def calcular_requisitos_orden(orden_id: int, db: Session = Depends(get_db), curr
     
     for detalle in orden.detalles:
         producto = detalle.producto
-        if producto.tiene_receta and producto.recetas:
-            receta = producto.recetas[0]
+        receta = _receta_activa(producto)
+        if receta:
             rendimiento = float(receta.rendimiento)
             if rendimiento == 0: continue
             
@@ -257,8 +269,8 @@ def crear_orden(orden: schemas_prod.OrdenProduccionCreate, db: Session = Depends
     consumos_totales = {}  # {producto_id: cantidad_necesaria}
     for det in orden.detalles:
         producto = db.query(models.Producto).filter(models.Producto.id == det.producto_id).first()
-        if producto and producto.tiene_receta and producto.recetas:
-            receta = producto.recetas[0]  # Usar primera receta activa
+        receta = _receta_activa(producto)
+        if receta:
             rendimiento = float(receta.rendimiento)
             if rendimiento == 0:
                 continue
@@ -344,8 +356,8 @@ def finalizar_orden(orden_id: int, confirmacion: schemas_prod.ConfirmacionFinali
         cantidad_real = ajustes_prod_map.get(detalle.id, float(detalle.cantidad_programada))
         
         producto = detalle.producto
-        if producto.tiene_receta and producto.recetas:
-            receta = producto.recetas[0] # Usar primera receta activa
+        receta = _receta_activa(producto)
+        if receta:
             rendimiento = float(receta.rendimiento)
             if rendimiento == 0: continue
             

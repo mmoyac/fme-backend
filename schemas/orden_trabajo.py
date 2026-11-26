@@ -174,6 +174,12 @@ class OtItemUpdate(BaseModel):
     notas: Optional[str] = None
 
 
+class OtItemCantidadUpdate(BaseModel):
+    """Edición de un ítem de una OT editable (change edit-items-orden-trabajo)."""
+    cantidad: float = Field(..., gt=0)
+    notas: Optional[str] = None
+
+
 class OtItemResponse(BaseModel):
     id: int
     producto_id: int
@@ -232,6 +238,7 @@ class OrdenTrabajoResponse(BaseModel):
     pedido_id: Optional[int] = None
     cotizacion_id: Optional[int] = None
     op_id: Optional[int] = None
+    op_estado: Optional[str] = None  # estado de la OP vinculada (PLANIFICADA, FINALIZADA, ...)
     fecha_programada: Optional[datetime] = None
     fecha_inicio: Optional[datetime] = None
     fecha_cierre: Optional[datetime] = None
