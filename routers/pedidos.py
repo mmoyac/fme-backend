@@ -997,6 +997,14 @@ def crear_pedido_backoffice(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Medio de pago con ID {pedido_data.medio_pago_id} no encontrado"
         )
+    # 3b. El medio debe estar habilitado en el local (add-medios-pago-por-local).
+    # Va después del corte por client_uuid: un reenvío de una venta ya registrada no se rechaza.
+    from services.medios_pago_local import medio_permitido
+    if not medio_permitido(db, local, medio_pago.id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"El medio de pago '{medio_pago.nombre}' no está habilitado en el local '{local.nombre}'"
+        )
     
     # 4. Validar productos y calcular total
     items_a_crear = []

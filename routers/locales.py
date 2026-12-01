@@ -9,6 +9,7 @@ from database.database import get_db
 from database.models import Local
 from schemas.local import LocalResponse, LocalCreate, LocalUpdate
 from routers.auth import get_current_active_user
+from services.medios_pago_local import aplicar_medios_pago, medios_pago_efectivos, medio_pago_dict
 
 router = APIRouter()
 
@@ -43,6 +44,22 @@ def obtener_local(local_id: int, db: Session = Depends(get_db), current_user = D
             detail=f"Local con ID {local_id} no encontrado"
         )
     return local
+
+
+@router.get("/{local_id}/medios-pago")
+def medios_pago_del_local(local_id: int, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
+    """
+    Medios de pago que acepta el local (activos ∩ permitidos; sin configuración = todos los activos).
+
+    **Uso:** POS - selector de método de pago (add-medios-pago-por-local)
+    """
+    local = db.query(Local).filter(Local.id == local_id, Local.tenant_id == current_user.tenant_id).first()
+    if not local:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Local con ID {local_id} no encontrado"
+        )
+    return [medio_pago_dict(m) for m in medios_pago_efectivos(db, local)]
 
 
 @router.post("/", response_model=LocalResponse, status_code=status.HTTP_201_CREATED)
@@ -81,8 +98,9 @@ def crear_local(local: LocalCreate, db: Session = Depends(get_db), current_user 
         codigo = f"LOC_{max_id + 1:03d}"
 
     # Crear nuevo local con tenant_id
-    local_data = local.model_dump(exclude={'codigo'})
+    local_data = local.model_dump(exclude={'codigo', 'medios_pago_ids'})
     db_local = Local(**local_data, codigo=codigo, tenant_id=current_user.tenant_id)
+    aplicar_medios_pago(db, db_local, local.medios_pago_ids)
     db.add(db_local)
     db.commit()
     db.refresh(db_local)
@@ -122,6 +140,9 @@ def actualizar_local(
     
     # Actualizar solo los campos proporcionados
     update_data = local.model_dump(exclude_unset=True)
+    # medios_pago_ids: ausente = no tocar; null = todos; lista = solo esos
+    if 'medios_pago_ids' in update_data:
+        aplicar_medios_pago(db, db_local, update_data.pop('medios_pago_ids'))
     for field, value in update_data.items():
         setattr(db_local, field, value)
     

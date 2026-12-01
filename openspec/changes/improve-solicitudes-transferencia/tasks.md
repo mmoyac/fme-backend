@@ -15,7 +15,11 @@
 
 - [ ] 3.1 Función `accionesPermitidas` y uso en tabla, tarjetas y modal (incluye admin; "Eliminar" solo en PENDIENTE); verificar en navegador con usuario admin, de origen y de destino
 - [ ] 3.2 Cantidades con decimales en formulario y recepción; mostrar receptor y fecha de recepción en el detalle; verificar en navegador
-- [ ] 3.3 Catálogo cargado una vez y sin imágenes, consulta de stock en lote con debounce, PDF sin bloquear; verificar con DevTools que al escribir no hay ráfagas de requests y que la pantalla no se congela
+- [ ] 3.3 Catálogo cargado una vez y sin imágenes, consulta de stock en lote (resuelta en 3.5: una consulta por local, sin debounce), PDF sin bloquear; verificar con DevTools que al escribir no hay ráfagas de requests y que la pantalla no se congela
+
+- [x] 3.4 Ventana de edición con alto máximo, scroll interno, título y acciones fijos, encabezado de tabla fijo y columnas abreviadas en celular (`SolicitudesTable.tsx`, `SolicitudForm.tsx`); verificado en navegador con la solicitud 25 (25 productos) en 320/390/768/1280 px: título y botones visibles al inicio y al final de la lista, sin desborde horizontal
+- [x] 3.5 Stock del local origen en una sola llamada (`GET /api/inventario/?local_id=`) y sin re-consultar al escribir (`useStockEdicionSolicitud.ts`); verificado: abrir la solicitud 25 pasó de 125 requests a 1 (2 en dev por StrictMode), 0 requests al escribir aprobadas, valores iguales a la BD
+- [x] 3.6 "Confirmar y finalizar" envía el formulario propio (`formRef.requestSubmit()`) en vez de `document.querySelector('form')`; verificado interceptando el PUT: se envía la solicitud 25 con `estado_id` FINALIZADO y sus 25 ítems
 
 ## 4. Verificación
 

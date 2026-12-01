@@ -9,7 +9,8 @@ Solicitudes es el flujo con el que las tiendas se abastecen entre sí y el clien
 - **Recepción** registra cada diferencia como movimiento `AJUSTE_RECEPCION` (visible en Historial) y nunca descuadra si falta la fila de inventario.
 - **Eliminar** solo en `PENDIENTE` (antes de que el origen la atienda); después se gestiona con la recepción.
 - **UI**: permisos de botones iguales a los del backend (incluye admin), "Eliminar" solo cuando corresponde, cantidades con decimales.
-- **Fluidez**: catálogo de productos cargado una vez y sin imágenes, consulta de stock con debounce y en lote, PDF generado sin bloquear la pantalla. Se reproduce primero el congelamiento reportado.
+- **Fluidez**: catálogo de productos cargado una vez y sin imágenes, consulta de stock en lote (una por local, sin re-consultar al escribir), PDF generado sin bloquear la pantalla. Se reproduce primero el congelamiento reportado.
+- **Edición con muchos productos**: la ventana de edición mantiene visibles título y acciones con scroll interno y encabezado fijo; "Finalizar" envía el formulario de la solicitud editada (antes, el primer formulario de la página).
 
 ## Capabilities
 
@@ -17,7 +18,7 @@ Solicitudes es el flujo con el que las tiendas se abastecen entre sí y el clien
 <!-- Ninguna -->
 
 ### Modified Capabilities
-- `inventario-solicitudes-transferencia`: cambian "Crear solicitud entre locales" (validaciones, decimales), "Finalizar mueve stock" (stock suficiente, usuario) y "Registrar recepción" (movimientos); se agregan "Eliminación solo en estado pendiente" y "Pantalla de solicitudes fluida".
+- `inventario-solicitudes-transferencia`: cambian "Crear solicitud entre locales" (validaciones, decimales), "Finalizar mueve stock" (stock suficiente, usuario) y "Registrar recepción" (movimientos); se agregan "Eliminación solo en estado pendiente", "Pantalla de solicitudes fluida", "Edición de solicitudes con muchos productos" y "Finalizar envía la solicitud que se está editando".
 
 ## Impact
 

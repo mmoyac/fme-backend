@@ -53,6 +53,32 @@ La pantalla de solicitudes MUST permanecer usable mientras carga datos o genera 
 - **WHEN** el usuario edita las cantidades de una solicitud con 10 productos
 - **THEN** la pantalla responde sin pausas y se hace como máximo una consulta de stock por pausa de escritura
 
+#### Scenario: Abrir una solicitud con muchos productos
+- **WHEN** el local origen abre para editar una solicitud con 25 productos
+- **THEN** el stock de todos sus productos en el local origen se obtiene con una sola consulta y aparece en menos de 2 segundos; escribir cantidades aprobadas no genera nuevas consultas de stock
+
 #### Scenario: Admin ve sus acciones
 - **WHEN** un admin sin local por defecto abre una solicitud PENDIENTE
 - **THEN** ve la acción "Comenzar atención"
+
+### Requirement: Edición de solicitudes con muchos productos
+La ventana de edición de una solicitud SHALL mantener visibles, cualquiera sea la cantidad de productos, el título con el número de la solicitud, el botón de cerrar y las acciones (Cancelar, Finalizar solicitud, Actualizar). La lista de productos SHALL desplazarse dentro de la ventana con su encabezado de columnas fijo, y la ventana MUST NOT superar el alto de la pantalla ni provocar desplazamiento horizontal en anchos desde 320 px.
+
+#### Scenario: Solicitud con 25 productos en escritorio
+- **WHEN** el local origen edita una solicitud EN_PROCESO con 25 productos y se desplaza hasta el último
+- **THEN** siguen visibles el título "Editar Solicitud #N", el encabezado Producto / Solicitada / Stock / Aprobada y los botones Cancelar, Finalizar solicitud y Actualizar
+
+#### Scenario: Solicitud con muchos productos en celular
+- **WHEN** se edita la misma solicitud en una pantalla de 320 px de ancho
+- **THEN** todas las columnas, incluido el campo de cantidad aprobada, caben sin desplazamiento horizontal y los botones siguen visibles
+
+### Requirement: Finalizar envía la solicitud que se está editando
+Al confirmar "Finalizar solicitud", el sistema SHALL enviar los datos del formulario de esa solicitud (con estado FINALIZADO y sus cantidades aprobadas), independientemente de otros formularios presentes en la pantalla, y SHALL aplicar las validaciones de los campos antes de enviar.
+
+#### Scenario: Confirmar finalización
+- **WHEN** el local origen confirma "Finalizar solicitud" en la solicitud N
+- **THEN** se envía la actualización de la solicitud N con estado FINALIZADO y todos sus productos
+
+#### Scenario: Cantidad aprobada inválida
+- **WHEN** una cantidad aprobada es negativa y se confirma la finalización
+- **THEN** el navegador indica el campo inválido y la solicitud no se envía

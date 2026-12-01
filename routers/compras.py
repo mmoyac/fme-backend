@@ -1,15 +1,17 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.exc import IntegrityError, DataError
 from contextlib import contextmanager
-from typing import List
-from datetime import datetime
+from decimal import Decimal
+from typing import List, Optional
+from datetime import datetime, date, timedelta, timezone
 
 from database.database import get_db
 from database import models
 from schemas import compras as schemas
 from routers.auth import get_current_active_user
 from services.costo_promedio import registrar_entrada_costo
+from services import cuentas_por_pagar as cxp
 
 router = APIRouter(
     prefix="/compras",
@@ -97,21 +99,219 @@ def update_proveedor(proveedor_id: int, proveedor: schemas.ProveedorUpdate, db: 
 # Compras
 # -----------------------------------------------------------------------------
 
-@router.get("/", response_model=List[schemas.CompraRead])
-def get_compras(db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
-    return db.query(models.Compra).join(models.Local).filter(
-        models.Local.tenant_id == current_user.tenant_id
-    ).order_by(models.Compra.id.desc()).all()
+def _opciones_compra():
+    """Precarga lo que usan los campos calculados de CompraRead (evita N+1)."""
+    return (
+        joinedload(models.Compra.proveedor),
+        joinedload(models.Compra.tipo_documento_rel),
+        selectinload(models.Compra.pagos).joinedload(models.PagoCompra.medio_pago),
+        selectinload(models.Compra.detalles),
+    )
 
-@router.get("/{compra_id}", response_model=schemas.CompraRead)
-def get_compra(compra_id: int, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
-    compra = db.query(models.Compra).join(models.Local).filter(
+
+def _compra_del_tenant(db: Session, compra_id: int, tenant_id: int) -> models.Compra:
+    compra = db.query(models.Compra).join(models.Local).options(*_opciones_compra()).filter(
         models.Compra.id == compra_id,
-        models.Local.tenant_id == current_user.tenant_id
+        models.Local.tenant_id == tenant_id
     ).first()
     if not compra:
         raise HTTPException(status_code=404, detail="Compra no encontrada")
     return compra
+
+
+def _codigo_tipo_documento(db: Session, tipo_documento_id: int) -> Optional[str]:
+    tipo = db.query(models.TipoDocumento).filter(models.TipoDocumento.id == tipo_documento_id).first()
+    return tipo.codigo if tipo else None
+
+
+def _plazo_proveedor(db: Session, proveedor_id: int) -> Optional[int]:
+    prov = db.query(models.Proveedor).filter(models.Proveedor.id == proveedor_id).first()
+    return prov.plazo_pago_dias if prov else None
+
+
+def _fmt_monto(valor) -> str:
+    return f"${int(round(float(valor))):,}".replace(",", ".")
+
+
+@router.get("/", response_model=List[schemas.CompraRead])
+def get_compras(db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
+    return db.query(models.Compra).join(models.Local).options(*_opciones_compra()).filter(
+        models.Local.tenant_id == current_user.tenant_id
+    ).order_by(models.Compra.id.desc()).all()
+
+
+# -----------------------------------------------------------------------------
+# Cuentas por pagar (add-cuentas-por-pagar-compras)
+# -----------------------------------------------------------------------------
+
+@router.get("/por-pagar", response_model=schemas.ComprasPorPagarResponse)
+def get_compras_por_pagar(
+    proveedor_id: Optional[int] = None,
+    estado: Optional[str] = None,
+    incluir_pagadas: bool = False,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Facturas de compra con su saldo, ordenadas por vencimiento, y totales."""
+    q = db.query(models.Compra).join(models.Local).join(
+        models.TipoDocumento, models.TipoDocumento.id == models.Compra.tipo_documento_id
+    ).options(*_opciones_compra()).filter(
+        models.Local.tenant_id == current_user.tenant_id,
+        models.TipoDocumento.codigo.in_(cxp.CODIGOS_CON_DEUDA),
+    )
+    if proveedor_id:
+        q = q.filter(models.Compra.proveedor_id == proveedor_id)
+
+    hoy = date.today()
+    en_7_dias = hoy + timedelta(days=7)
+    items = []
+    adeudado = vencido = por_vencer = Decimal("0")
+    for compra in q.all():
+        r = cxp.resumen_pago(compra, hoy)
+        if estado:
+            if r.estado != estado:
+                continue
+        elif r.estado in (cxp.PAGADA, cxp.PAGADA_HISTORICA) and not incluir_pagadas:
+            continue
+        adeudado += r.saldo
+        if r.estado == cxp.VENCIDA:
+            vencido += r.saldo
+        elif r.saldo > 0 and compra.fecha_vencimiento and compra.fecha_vencimiento <= en_7_dias:
+            por_vencer += r.saldo
+        items.append(schemas.CompraPorPagar(
+            id=compra.id,
+            proveedor_id=compra.proveedor_id,
+            proveedor_nombre=compra.proveedor_nombre,
+            local_id=compra.local_id,
+            tipo_documento_codigo=compra.tipo_documento_codigo,
+            numero_documento=compra.numero_documento,
+            fecha_compra=compra.fecha_compra,
+            fecha_vencimiento=compra.fecha_vencimiento,
+            dias_para_vencer=(compra.fecha_vencimiento - hoy).days if compra.fecha_vencimiento else None,
+            estado=compra.estado,
+            estado_pago=r.estado,
+            total_documento=float(r.total),
+            monto_pagado=float(r.pagado),
+            saldo=float(r.saldo),
+        ))
+
+    items.sort(key=lambda i: (i.fecha_vencimiento or date.max, i.id))
+    return schemas.ComprasPorPagarResponse(
+        items=items,
+        totales=schemas.TotalesPorPagar(
+            adeudado=float(adeudado), vencido=float(vencido),
+            por_vencer_7d=float(por_vencer), cantidad=len(items),
+        ),
+    )
+
+
+@router.post("/{compra_id}/pagos", response_model=schemas.CompraRead, status_code=status.HTTP_201_CREATED)
+def registrar_pago_compra(
+    compra_id: int,
+    pago: schemas.PagoCompraCreate,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Registra un abono a proveedor. No genera movimientos de caja."""
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    r = cxp.resumen_pago(compra)
+    if r.estado == cxp.NO_APLICA:
+        raise HTTPException(status_code=400, detail="Esta compra no genera deuda (solo facturas y notas de débito).")
+    if r.estado == cxp.PAGADA_HISTORICA:
+        raise HTTPException(status_code=400, detail="La compra está marcada como pagada (histórica). Reábrela para registrar pagos.")
+    monto = Decimal(str(pago.monto))
+    if monto > r.saldo:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El pago ({_fmt_monto(monto)}) supera el saldo pendiente ({_fmt_monto(r.saldo)})."
+        )
+    if not db.query(models.MedioPago).filter(models.MedioPago.id == pago.medio_pago_id).first():
+        raise HTTPException(status_code=400, detail="Medio de pago no encontrado")
+
+    with _errores_bd_a_400(db, "registrar el pago"):
+        db.add(models.PagoCompra(
+            compra_id=compra.id,
+            fecha=pago.fecha,
+            monto=monto,
+            medio_pago_id=pago.medio_pago_id,
+            referencia=pago.referencia,
+            notas=pago.notas,
+            creado_por_id=current_user.id,
+        ))
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.delete("/{compra_id}/pagos/{pago_id}", response_model=schemas.CompraRead)
+def anular_pago_compra(
+    compra_id: int,
+    pago_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Anula (borrado lógico) un pago registrado por error."""
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    pago = next((p for p in compra.pagos if p.id == pago_id), None)
+    if not pago:
+        raise HTTPException(status_code=404, detail="Pago no encontrado")
+    if pago.anulado:
+        raise HTTPException(status_code=400, detail="El pago ya está anulado")
+    pago.anulado = True
+    pago.anulado_at = datetime.now(timezone.utc)
+    pago.anulado_por_id = current_user.id
+    db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.post("/{compra_id}/reabrir-pago", response_model=schemas.CompraRead)
+def reabrir_pago_compra(
+    compra_id: int,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Quita la marca de 'pagada (histórica)' para controlar el pago real de la factura."""
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    if not compra.pago_historico:
+        raise HTTPException(status_code=400, detail="La compra no está marcada como pagada (histórica)")
+    compra.pago_historico = False
+    db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.patch("/{compra_id}/cuenta-por-pagar", response_model=schemas.CompraRead)
+def actualizar_cuenta_por_pagar(
+    compra_id: int,
+    datos: schemas.CuentaPorPagarUpdate,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Corrige total de la factura y/o vencimiento (también en compras ya recibidas)."""
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    if not cxp.genera_deuda(compra.tipo_documento_codigo):
+        raise HTTPException(status_code=400, detail="Esta compra no genera deuda (solo facturas y notas de débito).")
+    cambios = datos.model_dump(exclude_unset=True)
+    if cambios.get("total_documento") is not None:
+        nuevo_total = Decimal(str(cambios["total_documento"]))
+        pagado = cxp.pagado_vigente(compra)
+        if nuevo_total < pagado:
+            raise HTTPException(
+                status_code=400,
+                detail=f"El total ({_fmt_monto(nuevo_total)}) no puede ser menor que lo ya pagado ({_fmt_monto(pagado)})."
+            )
+        compra.total_documento = nuevo_total
+    if cambios.get("fecha_vencimiento") is not None:
+        compra.fecha_vencimiento = cambios["fecha_vencimiento"]
+    with _errores_bd_a_400(db, "actualizar la cuenta por pagar"):
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+@router.get("/{compra_id}", response_model=schemas.CompraRead)
+def get_compra(compra_id: int, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
 
 @router.post("/", response_model=schemas.CompraRead)
 def create_compra(compra: schemas.CompraCreate, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
@@ -132,7 +332,9 @@ def create_compra(compra: schemas.CompraCreate, db: Session = Depends(get_db), c
         tipo_documento_id=compra.tipo_documento_id,
         notas=compra.notas,
         estado="PENDIENTE",
-        monto_total=0
+        monto_total=0,
+        total_documento=compra.total_documento,
+        fecha_vencimiento=compra.fecha_vencimiento,
     )
     with _errores_bd_a_400(db, "registrar la compra"):
         db.add(nueva_compra)
@@ -154,9 +356,13 @@ def create_compra(compra: schemas.CompraCreate, db: Session = Depends(get_db), c
             total_compra += line_total
 
         nueva_compra.monto_total = total_compra
+        cxp.aplicar_defectos(
+            nueva_compra,
+            _codigo_tipo_documento(db, compra.tipo_documento_id),
+            _plazo_proveedor(db, compra.proveedor_id),
+        )
         db.commit()
-    db.refresh(nueva_compra)
-    return nueva_compra
+    return _compra_del_tenant(db, nueva_compra.id, current_user.tenant_id)
 
 @router.put("/{compra_id}", response_model=schemas.CompraRead)
 def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
@@ -169,6 +375,13 @@ def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session
     
     if db_compra.estado == "RECIBIDA":
         raise HTTPException(status_code=400, detail="No se puede modificar una compra ya recibida")
+
+    codigo_nuevo = _codigo_tipo_documento(db, compra_data.tipo_documento_id)
+    if not cxp.genera_deuda(codigo_nuevo) and cxp.pagado_vigente(db_compra) > 0:
+        raise HTTPException(
+            status_code=400,
+            detail="La compra tiene pagos registrados: no se puede cambiar a un documento que no genera deuda."
+        )
 
     with _errores_bd_a_400(db, "actualizar la compra"):
         # Actualizar cabecera
@@ -196,9 +409,19 @@ def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session
             total_compra += line_total
 
         db_compra.monto_total = total_compra
+
+        # Cuenta por pagar: valores informados o por defecto (solo FAC/ND)
+        if compra_data.total_documento is not None:
+            nuevo_total = Decimal(str(compra_data.total_documento))
+            if nuevo_total < cxp.pagado_vigente(db_compra):
+                raise HTTPException(status_code=400, detail="El total de la factura no puede ser menor que lo ya pagado.")
+            db_compra.total_documento = nuevo_total
+        if compra_data.fecha_vencimiento is not None:
+            db_compra.fecha_vencimiento = compra_data.fecha_vencimiento
+        cxp.aplicar_defectos(db_compra, codigo_nuevo, _plazo_proveedor(db, compra_data.proveedor_id))
         db.commit()
-    db.refresh(db_compra)
-    return db_compra
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
 
 @router.delete("/{compra_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_compra(
@@ -220,6 +443,13 @@ def delete_compra(
     if not db_compra:
         raise HTTPException(status_code=404, detail="Compra no encontrada")
     
+    # Una compra con pagos (vigentes o anulados) no se elimina: se perdería la trazabilidad
+    if db.query(models.PagoCompra).filter(models.PagoCompra.compra_id == db_compra.id).first():
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede eliminar una compra con pagos registrados."
+        )
+
     # Validar si es RECIBIDA y no se está forzando
     if db_compra.estado == "RECIBIDA" and not force:
         raise HTTPException(
@@ -287,5 +517,5 @@ def recibir_compra(compra_id: int, db: Session = Depends(get_db), current_user =
     db_compra.estado = "RECIBIDA"
     with _errores_bd_a_400(db, "recibir la compra"):
         db.commit()
-    db.refresh(db_compra)
-    return db_compra
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)

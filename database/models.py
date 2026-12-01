@@ -575,6 +575,14 @@ class Local(Base):
     pedidos = relationship("Pedido", back_populates="local", foreign_keys="Pedido.local_id")
     compras = relationship("Compra", back_populates="local")
     turnos_caja = relationship("TurnoCaja", back_populates="local", cascade="all, delete-orphan")
+    # Medios de pago aceptados (add-medios-pago-por-local). Sin filas = acepta todos los activos.
+    medios_pago_permitidos = relationship("MedioPago", secondary="locales_medios_pago", lazy="selectin")
+
+    @property
+    def medios_pago_ids(self):
+        """None = sin restricción (todos los medios activos); lista = solo esos."""
+        ids = sorted(m.id for m in self.medios_pago_permitidos)
+        return ids or None
     
     # Constraints: codigo y nombre ÃƒÂºnicos por tenant
     __table_args__ = (
@@ -1158,6 +1166,14 @@ class Role(Base):
 
 
 # Tabla Intermedia para RBAC de MenÃƒÂºs
+# Medios de pago aceptados por local (add-medios-pago-por-local)
+locales_medios_pago = Table(
+    "locales_medios_pago",
+    Base.metadata,
+    Column("local_id", Integer, ForeignKey("locales.id", ondelete="CASCADE"), primary_key=True),
+    Column("medio_pago_id", Integer, ForeignKey("medios_pago.id", ondelete="CASCADE"), primary_key=True),
+)
+
 role_menu_permissions = Table(
     "role_menu_permissions",
     Base.metadata,
@@ -1350,6 +1366,8 @@ class Proveedor(Base):
     direccion = Column(String)
     tipo_proveedor_id = Column(Integer, ForeignKey("tipos_proveedor.id", ondelete="SET NULL"), nullable=True)
     activo = Column(Boolean, default=True)
+    # Días de plazo para pagar sus facturas (vencimiento = fecha de la compra + plazo)
+    plazo_pago_dias = Column(Integer, nullable=False, default=30, server_default='30')
 
     # Relaciones
     tenant = relationship("Tenant", back_populates="proveedores")
@@ -1453,12 +1471,70 @@ class Compra(Base):
     monto_total = Column(Numeric(12, 2), default=0)
     notas = Column(Text)
     estado = Column(String, default="RECIBIDA") # RECIBIDA, ANULADA
-    
+
+    # Cuenta por pagar (add-cuentas-por-pagar-compras). El estado de pago se calcula
+    # (services/cuentas_por_pagar.py), no se persiste.
+    total_documento = Column(Numeric(12, 2), nullable=True)  # Total de la factura (con IVA)
+    fecha_vencimiento = Column(Date, nullable=True)
+    pago_historico = Column(Boolean, nullable=False, default=False, server_default='false')
+
     # Relaciones
     proveedor = relationship("Proveedor", back_populates="compras")
     local = relationship("Local", back_populates="compras")
     tipo_documento_rel = relationship("TipoDocumento", back_populates="compras")
     detalles = relationship("DetalleCompra", back_populates="compra", cascade="all, delete-orphan")
+    pagos = relationship("PagoCompra", back_populates="compra", cascade="all, delete-orphan",
+                         order_by="(PagoCompra.fecha, PagoCompra.id)")
+
+    # --- Campos calculados expuestos en CompraRead ---
+    @property
+    def proveedor_nombre(self):
+        return self.proveedor.nombre if self.proveedor else None
+
+    @property
+    def tipo_documento_codigo(self):
+        return self.tipo_documento_rel.codigo if self.tipo_documento_rel else None
+
+    def _resumen_pago(self):
+        from services.cuentas_por_pagar import resumen_pago
+        return resumen_pago(self)
+
+    @property
+    def estado_pago(self):
+        return self._resumen_pago().estado
+
+    @property
+    def monto_pagado(self):
+        return float(self._resumen_pago().pagado)
+
+    @property
+    def saldo(self):
+        return float(self._resumen_pago().saldo)
+
+
+class PagoCompra(Base):
+    """Pagos (abonos) a proveedor de una compra con factura. No afectan la caja."""
+    __tablename__ = "pagos_compra"
+
+    id = Column(Integer, primary_key=True, index=True)
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="CASCADE"), nullable=False, index=True)
+    fecha = Column(Date, nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)
+    medio_pago_id = Column(Integer, ForeignKey("medios_pago.id", ondelete="RESTRICT"), nullable=False)
+    referencia = Column(String, nullable=True)  # N° transferencia, cheque, etc.
+    notas = Column(Text, nullable=True)
+    creado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    anulado = Column(Boolean, nullable=False, default=False, server_default='false')
+    anulado_at = Column(DateTime(timezone=True), nullable=True)
+    anulado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+    compra = relationship("Compra", back_populates="pagos")
+    medio_pago = relationship("MedioPago")
+
+    @property
+    def medio_pago_nombre(self):
+        return self.medio_pago.nombre if self.medio_pago else None
 
 
 class DetalleCompra(Base):
