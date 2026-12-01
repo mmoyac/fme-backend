@@ -276,48 +276,74 @@ def resumen_cobranza(
     Resumen de cobranza del tenant: totales por estado y tipo.
     """
     tenant_id = current_user.tenant_id
+    hoy = datetime.now(timezone.utc).date()
 
-    # Cobros diferidos
+    # ── Transferencias y otros diferidos (mismos criterios que listar_cobranza) ──
     cobros = db.query(CobroPendienteModel).filter(
-        CobroPendienteModel.tenant_id == tenant_id
+        CobroPendienteModel.tenant_id == tenant_id,
+        CobroPendienteModel.estado.in_(["PENDIENTE", "VENCIDO"]),
+        CobroPendienteModel.pedido_id.isnot(None),
     ).all()
 
-    hoy = datetime.now(timezone.utc).date()
-    vencidos_transferencia = sum(
-        float(c.monto) for c in cobros
-        if c.estado == "PENDIENTE" and c.fecha_vencimiento.date() < hoy
-    )
-    pendientes_transferencia = sum(
-        float(c.monto) for c in cobros
-        if c.estado == "PENDIENTE" and c.fecha_vencimiento.date() >= hoy
-    )
+    cobros_vencidos = [c for c in cobros if c.estado == "VENCIDO" or c.fecha_vencimiento.date() < hoy]
+    cobros_al_dia = [c for c in cobros if c not in cobros_vencidos]
+    vencidos_transferencia = sum(float(c.monto) for c in cobros_vencidos)
+    pendientes_transferencia = sum(float(c.monto) for c in cobros_al_dia)
 
-    # Cheques pendientes
+    # ── Cheques (mismos criterios que listar_cobranza, incluye pedidos sin cheques ingresados) ──
     estados_cobrado = db.query(EstadoChequeModel).filter(
         EstadoChequeModel.codigo.in_(["COBRADO", "ANULADO"])
     ).all()
     ids_estados_cobrado = {e.id for e in estados_cobrado}
 
-    pedidos_cheque = db.query(PedidoModel).filter(
-        PedidoModel.tenant_id == tenant_id,
-        PedidoModel.es_pagado == False,
-        PedidoModel.medio_pago.has(permite_cheque=True),
-    ).all()
+    pedidos_cheque = (
+        db.query(PedidoModel)
+        .options(selectinload(PedidoModel.cheques), selectinload(PedidoModel.notas_credito))
+        .filter(
+            PedidoModel.tenant_id == tenant_id,
+            PedidoModel.es_pagado == False,
+            PedidoModel.medio_pago.has(permite_cheque=True),
+        )
+        .all()
+    )
 
     monto_cheques_pendientes = 0.0
+    monto_cheques_vencidos = 0.0
+    monto_sin_cheques = 0.0
+    cantidad_pedidos_cheque = 0
     for pedido in pedidos_cheque:
+        if not pedido.cheques:
+            descuento_nc = sum(float(nc.monto) for nc in pedido.notas_credito) if pedido.notas_credito else 0.0
+            monto_sin_cheques += float(pedido.monto_total) - descuento_nc
+            cantidad_pedidos_cheque += 1
+            continue
         cheques_pend = [c for c in pedido.cheques if c.estado_id not in ids_estados_cobrado]
-        monto_cheques_pendientes += sum(float(c.monto) for c in cheques_pend)
+        if not cheques_pend:
+            continue
+        cantidad_pedidos_cheque += 1
+        for c in cheques_pend:
+            if c.fecha_vencimiento.date() < hoy:
+                monto_cheques_vencidos += float(c.monto)
+            else:
+                monto_cheques_pendientes += float(c.monto)
+
+    total_cheques = monto_cheques_pendientes + monto_cheques_vencidos + monto_sin_cheques
+    total_transferencias = pendientes_transferencia + vencidos_transferencia
 
     return {
         "cheques": {
-            "monto_pendiente": monto_cheques_pendientes,
-            "cantidad_pedidos": len(pedidos_cheque),
+            # monto_pendiente = todo lo que falta cobrar en cheques (al día + vencidos + sin ingresar)
+            "monto_pendiente": total_cheques,
+            "monto_vencido": monto_cheques_vencidos,
+            "monto_sin_cheques": monto_sin_cheques,
+            "cantidad_pedidos": cantidad_pedidos_cheque,
         },
         "transferencias": {
             "monto_pendiente": pendientes_transferencia,
             "monto_vencido": vencidos_transferencia,
-            "cantidad_cobros": len([c for c in cobros if c.estado == "PENDIENTE"]),
+            "cantidad_cobros": len(cobros_al_dia),
+            "cantidad_vencidos": len(cobros_vencidos),
         },
-        "total_por_cobrar": monto_cheques_pendientes + pendientes_transferencia + vencidos_transferencia,
+        "total_vencido": monto_cheques_vencidos + vencidos_transferencia,
+        "total_por_cobrar": total_cheques + total_transferencias,
     }
