@@ -53,7 +53,6 @@ def setup_menu_prod():
         { "nombre": "Recepción", "href": "/admin/recepcion", "icon": "📥", "orden": 13 },
         { "nombre": "Producción", "href": "/admin/produccion", "icon": "🏭", "orden": 14 },
         { "nombre": "Historial", "href": "/admin/historial", "icon": "📋", "orden": 15 },
-        { "nombre": "Alertas", "href": "/admin/alertas", "icon": "🔔", "orden": 16 },
         { "nombre": "Mantenedores", "href": "/admin/mantenedores", "icon": "⚙️", "orden": 17 },
         { "nombre": "Usuarios", "href": "/admin/usuarios", "icon": "👤", "orden": 18 },
     ]

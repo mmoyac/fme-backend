@@ -533,6 +533,170 @@ def obtener_metricas_caja(db: Session = Depends(get_db), current_user = Depends(
     }
 
 
+@router.get("/clientes")
+def kpis_clientes(dias: int = 30, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
+    """KPIs de clientes para el dashboard (pensado para gerencia).
+
+    Período = últimos `dias` días (hora de Chile), comparado con los `dias` anteriores.
+    Ventas netas de notas de crédito y sin pedidos CANCELADO, igual que /estadisticas.
+    - activos: clientes con al menos un pedido en el período.
+    - nuevos: clientes cuya PRIMERA compra cae en el período (Cliente no tiene fecha de alta).
+    - recurrentes: activos que ya habían comprado antes del período.
+    - en_riesgo: clientes cuya última compra fue hace 60 a 180 días (compraban y dejaron de hacerlo).
+    """
+    from database.models import EstadoPedido as EstadoPedidoModel, CanalVenta, MedioPago
+
+    dias = max(7, min(int(dias or 30), 730))
+    tenant_id = current_user.tenant_id
+    ahora = datetime.now(CHILE_TZ)
+    hoy_inicio = CHILE_TZ.localize(datetime(ahora.year, ahora.month, ahora.day))
+    desde = hoy_inicio - timedelta(days=dias - 1)
+    desde_ant = desde - timedelta(days=dias)
+
+    cancelado = db.query(EstadoPedidoModel.id).filter(EstadoPedidoModel.codigo == 'CANCELADO').scalar()
+    validos = [Pedido.tenant_id == tenant_id]
+    if cancelado:
+        validos.append(Pedido.estado_id != cancelado)
+
+    nc_sq = db.query(
+        NotaCredito.pedido_id,
+        func.coalesce(func.sum(NotaCredito.monto), 0).label('total_nc')
+    ).group_by(NotaCredito.pedido_id).subquery()
+
+    # Pedidos de los dos períodos (actual + anterior) en una sola consulta
+    filas = (
+        db.query(
+            Pedido.id, Pedido.cliente_id, Pedido.fecha_pedido,
+            (Pedido.monto_total - func.coalesce(nc_sq.c.total_nc, 0)).label('neto'),
+            Pedido.modalidad_entrega, Pedido.comuna_entrega,
+            CanalVenta.nombre, MedioPago.nombre, Local.nombre, Cliente.es_empresa,
+        )
+        .join(Cliente, Cliente.id == Pedido.cliente_id)
+        .join(Local, Local.id == Pedido.local_id)
+        .outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id)
+        .outerjoin(CanalVenta, CanalVenta.id == Pedido.canal_venta_id)
+        .outerjoin(MedioPago, MedioPago.id == Pedido.medio_pago_id)
+        .filter(*validos, Pedido.fecha_pedido >= desde_ant)
+        .all()
+    )
+    actuales = [f for f in filas if f.fecha_pedido >= desde]
+    anteriores = [f for f in filas if f.fecha_pedido < desde]
+
+    # Primera y última compra de cada cliente (histórico completo)
+    extremos = {
+        cid: (primera, ultima)
+        for cid, primera, ultima in db.query(
+            Pedido.cliente_id, func.min(Pedido.fecha_pedido), func.max(Pedido.fecha_pedido)
+        ).filter(*validos).group_by(Pedido.cliente_id).all()
+    }
+
+    def resumen(pedidos, inicio):
+        clientes = {f.cliente_id for f in pedidos}
+        ventas = sum(float(f.neto or 0) for f in pedidos)
+        nuevos = {c for c in clientes if extremos.get(c, (None,))[0] and extremos[c][0] >= inicio}
+        return {
+            "clientes_activos": len(clientes),
+            "clientes_nuevos": len(nuevos),
+            "clientes_recurrentes": len(clientes - nuevos),
+            "pedidos": len(pedidos),
+            "ventas": round(ventas),
+            "ticket_promedio": round(ventas / len(pedidos)) if pedidos else 0,
+            "ventas_por_cliente": round(ventas / len(clientes)) if clientes else 0,
+            "pedidos_por_cliente": round(len(pedidos) / len(clientes), 2) if clientes else 0,
+        }
+
+    actual = resumen(actuales, desde)
+    anterior = resumen(anteriores, desde_ant)
+    actual["tasa_recurrencia"] = round(actual["clientes_recurrentes"] / actual["clientes_activos"] * 100, 1) if actual["clientes_activos"] else 0
+    anterior["tasa_recurrencia"] = round(anterior["clientes_recurrentes"] / anterior["clientes_activos"] * 100, 1) if anterior["clientes_activos"] else 0
+
+    # Ventas por cliente en el período: top y concentración
+    por_cliente: Dict[int, dict] = {}
+    for f in actuales:
+        d = por_cliente.setdefault(f.cliente_id, {"ventas": 0.0, "pedidos": 0})
+        d["ventas"] += float(f.neto or 0)
+        d["pedidos"] += 1
+    ranking = sorted(por_cliente.items(), key=lambda kv: kv[1]["ventas"], reverse=True)
+    top_ids = [cid for cid, _ in ranking[:10]]
+    total_ventas = actual["ventas"] or 0
+    concentracion_top10 = round(sum(v["ventas"] for _, v in ranking[:10]) / total_ventas * 100, 1) if total_ventas > 0 else 0
+
+    # Clientes en riesgo: última compra hace 60-180 días
+    lim_riesgo = hoy_inicio - timedelta(days=60)
+    lim_perdido = hoy_inicio - timedelta(days=180)
+    riesgo_ids = [cid for cid, (_, ultima) in extremos.items() if lim_perdido <= ultima < lim_riesgo]
+    historico_riesgo = {}
+    if riesgo_ids:
+        historico_riesgo = {
+            cid: (int(n), float(v or 0))
+            for cid, n, v in db.query(
+                Pedido.cliente_id, func.count(Pedido.id),
+                func.sum(Pedido.monto_total - func.coalesce(nc_sq.c.total_nc, 0))
+            ).outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id)
+             .filter(*validos, Pedido.cliente_id.in_(riesgo_ids)).group_by(Pedido.cliente_id).all()
+        }
+
+    nombres = {}
+    ids_nombre = set(top_ids) | set(riesgo_ids)
+    if ids_nombre:
+        for c in db.query(Cliente).filter(Cliente.id.in_(ids_nombre)).all():
+            nombres[c.id] = {
+                "nombre": " ".join(x.strip() for x in [c.nombre, c.apellido] if x and x.strip()) or f"Cliente #{c.id}",
+                "es_empresa": bool(c.es_empresa),
+                "email": c.email, "telefono": c.telefono,
+            }
+
+    def fecha_txt(dt):
+        return dt.astimezone(CHILE_TZ).date().isoformat() if dt else None
+
+    top_clientes = [{
+        "id": cid, **nombres.get(cid, {"nombre": f"Cliente #{cid}"}),
+        "pedidos": v["pedidos"], "ventas": round(v["ventas"]),
+        "participacion": round(v["ventas"] / total_ventas * 100, 1) if total_ventas > 0 else 0,
+        "ultima_compra": fecha_txt(extremos.get(cid, (None, None))[1]),
+    } for cid, v in ranking[:10]]
+
+    en_riesgo = sorted([{
+        "id": cid, **nombres.get(cid, {"nombre": f"Cliente #{cid}"}),
+        "ultima_compra": fecha_txt(extremos[cid][1]),
+        "dias_sin_comprar": (hoy_inicio - extremos[cid][1].astimezone(CHILE_TZ)).days,
+        "pedidos_historicos": historico_riesgo.get(cid, (0, 0))[0],
+        "ventas_historicas": round(historico_riesgo.get(cid, (0, 0))[1]),
+    } for cid in riesgo_ids], key=lambda r: r["ventas_historicas"], reverse=True)
+
+    # Distribuciones del período: dónde y cómo compran
+    def distribucion(clave):
+        grupos: Dict[str, dict] = {}
+        for f in actuales:
+            g = grupos.setdefault(clave(f), {"pedidos": 0, "ventas": 0.0, "clientes": set()})
+            g["pedidos"] += 1
+            g["ventas"] += float(f.neto or 0)
+            g["clientes"].add(f.cliente_id)
+        salida = [{
+            "nombre": k, "pedidos": g["pedidos"], "ventas": round(g["ventas"]), "clientes": len(g["clientes"]),
+            "porcentaje": round(g["ventas"] / total_ventas * 100, 1) if total_ventas > 0 else 0,
+        } for k, g in grupos.items()]
+        return sorted(salida, key=lambda x: x["ventas"], reverse=True)
+
+    return {
+        "periodo": {"dias": dias, "desde": desde.date().isoformat(), "hasta": ahora.date().isoformat()},
+        "actual": actual,
+        "anterior": anterior,
+        "concentracion_top10": concentracion_top10,
+        "clientes_en_riesgo": len(riesgo_ids),
+        "distribucion": {
+            "canal": distribucion(lambda f: f[6] or "Sin canal"),
+            "medio_pago": distribucion(lambda f: f[7] or "Sin medio registrado"),
+            "local": distribucion(lambda f: f[8] or "Sin local"),
+            "modalidad": distribucion(lambda f: "Despacho" if f.modalidad_entrega == "DESPACHO" else "Retiro / mesón"),
+            "comuna_despacho": distribucion(lambda f: f.comuna_entrega or ("Sin comuna" if f.modalidad_entrega == "DESPACHO" else "Retiro / mesón")),
+            "tipo_cliente": distribucion(lambda f: "Empresa" if f[9] else "Persona"),
+        },
+        "top_clientes": top_clientes,
+        "en_riesgo": en_riesgo[:15],
+    }
+
+
 @router.get("/por-entregar")
 def pedidos_por_entregar(db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
     """Pedidos del tenant que aún no se entregan, por estado, más los pagados en línea que quedaron sin confirmar

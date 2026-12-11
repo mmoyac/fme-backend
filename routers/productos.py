@@ -5,6 +5,7 @@ from typing import List
 import os
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Request
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -288,6 +289,93 @@ def listar_productos(
         }
         result.append(producto_dict)
     return result
+
+
+class _ExportarProductosRequest(BaseModel):
+    ids: List[int] = []  # vacío = todos los productos del tenant
+
+
+@router.post("/excel")
+def exportar_productos_excel(
+    body: _ExportarProductosRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user)
+):
+    """
+    Exporta a Excel los productos que se ven en la pantalla de Productos (el backoffice
+    envía los ids ya filtrados). Stock = suma de locales físicos activos (sin WEB),
+    igual que la pantalla.
+    """
+    from datetime import date
+    from fastapi import Response
+    from sqlalchemy.orm import joinedload, selectinload
+    from database.models import Inventario
+    from utils.excel import generar_xlsx, FORMATO_CLP, FORMATO_CANTIDAD
+
+    q = (
+        db.query(Producto)
+        .options(
+            joinedload(Producto.categoria),
+            joinedload(Producto.tipo_producto),
+            joinedload(Producto.unidad_medida),
+            selectinload(Producto.inventarios).joinedload(Inventario.local),
+        )
+        .filter(Producto.tenant_id == current_user.tenant_id)
+    )
+    if body.ids:
+        q = q.filter(Producto.id.in_(body.ids))
+    productos = q.order_by(Producto.nombre).all()
+
+    def _num(v):
+        return float(v) if v is not None else None
+
+    def _si_no(v):
+        return "Sí" if v else "No"
+
+    filas = []
+    for p in productos:
+        stock = sum(
+            float(inv.cantidad_stock or 0) for inv in p.inventarios
+            if inv.local and inv.local.activo is not False and inv.local.codigo != "WEB"
+        )
+        factor = float(p.factor_conversion_compra or 1)
+        filas.append([
+            p.id, p.sku, p.nombre,
+            p.categoria.nombre if p.categoria else None,
+            p.tipo_producto.nombre if p.tipo_producto else None,
+            p.unidad_medida.simbolo if p.unidad_medida else None,
+            p.codigo_barra,
+            stock, _num(p.stock_minimo), _num(p.stock_critico),
+            p.unidad_compra_descripcion,
+            factor if p.unidad_compra_descripcion and factor > 1 else None,
+            round(stock / factor, 2) if p.unidad_compra_descripcion and factor > 1 else None,
+            _num(p.precio_compra), _num(p.costo_fabricacion), _num(p.costo_promedio),
+            _num(p.peso_bruto), _num(p.descuento_contado),
+            _si_no(p.precio_incluye_iva), _si_no(p.es_vendible), _si_no(p.es_vendible_web),
+            _si_no(p.es_ingrediente), _si_no(p.tiene_receta), _si_no(p.activo),
+        ])
+
+    contenido = generar_xlsx(
+        "Productos",
+        ["ID", "SKU", "Nombre", "Categoría", "Tipo", "Unidad", "Código de barra",
+         "Stock", "Stock mínimo", "Stock crítico",
+         "Unidad de compra", "Factor conversión", "Stock en unidad de compra",
+         "Precio compra", "Costo fabricación", "Costo promedio",
+         "Peso bruto (kg)", "% desc. contado",
+         "Precio incluye IVA", "Vendible", "Vendible web", "Ingrediente", "Tiene receta", "Activo"],
+        filas,
+        anchos=[7, 14, 34, 20, 16, 8, 16, 10, 12, 12, 18, 12, 14, 13, 14, 14, 12, 12, 12, 10, 12, 12, 12, 8],
+        formatos={
+            7: FORMATO_CANTIDAD, 8: FORMATO_CANTIDAD, 9: FORMATO_CANTIDAD, 12: FORMATO_CANTIDAD,
+            13: FORMATO_CLP, 14: FORMATO_CLP, 15: FORMATO_CLP, 16: FORMATO_CANTIDAD,
+        },
+    )
+    nombre = f"productos_{date.today().isoformat()}.xlsx"
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
 
 
 @router.get("/{producto_id}", response_model=ProductoResponse)

@@ -14,7 +14,6 @@ $MENUS_DEV = @(
     @{nombre="Inventario"; href="/admin/inventario"; icon="ArchiveBoxIcon"; orden=5},
     @{nombre="Precios"; href="/admin/precios"; icon="CurrencyDollarIcon"; orden=6},
     @{nombre="Clientes"; href="/admin/clientes"; icon="UsersIcon"; orden=7},
-    @{nombre="Alertas"; href="/admin/alertas"; icon="BellIcon"; orden=12},
     @{nombre="Despacho"; href="/admin/despacho"; icon="TruckIcon"; orden=13},
     @{nombre="Recepción de Mercancías"; href="/admin/recepcion"; icon="InboxIcon"; orden=15},
     @{nombre="Producción"; href="/admin/produccion"; icon="CogIcon"; orden=50},

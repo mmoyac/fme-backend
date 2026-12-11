@@ -2,9 +2,13 @@
 Router para endpoints de Clientes.
 CRUD completo para gestión de clientes.
 """
+from datetime import date
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
+from utils.excel import generar_xlsx, FORMATO_CLP
 
 from database.database import get_db
 from database.models import Cliente, Pedido
@@ -29,7 +33,57 @@ def listar_clientes(
     **Uso:** Backoffice - Tabla de clientes
     """
     clientes = db.query(Cliente).filter(Cliente.tenant_id == current_user.tenant_id).offset(skip).limit(limit).all()
+    return _clientes_con_puntos(db, clientes)
 
+
+class _ExportarClientesRequest(BaseModel):
+    ids: List[int] = []  # vacío = todos los clientes del tenant
+
+
+@router.post("/excel")
+def exportar_clientes_excel(
+    body: _ExportarClientesRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user)
+):
+    """
+    Exporta a Excel los clientes que se ven en la pantalla de Clientes (el backoffice
+    envía los ids ya filtrados), con datos tributarios, crédito y puntos.
+    """
+    q = db.query(Cliente).filter(Cliente.tenant_id == current_user.tenant_id)
+    if body.ids:
+        q = q.filter(Cliente.id.in_(body.ids))
+    datos = _clientes_con_puntos(db, q.order_by(Cliente.nombre, Cliente.apellido).all())
+
+    filas = []
+    for c in datos:
+        limite, usado = c["limite_credito"], c["credito_usado"]
+        filas.append([
+            c["id"], c["nombre"], c["apellido"], "Empresa" if c["es_empresa"] else "Persona",
+            c["rut"], c["razon_social"], c["giro"], c["email"], c["telefono"], c["direccion"],
+            limite or None, usado or None, (limite - usado) if limite else None,
+            round(usado / limite * 100, 1) if limite else None,
+            c["puntos_disponibles"], c["puntos_totales_ganados"], c["puntos_totales_usados"],
+        ])
+
+    contenido = generar_xlsx(
+        "Clientes",
+        ["ID", "Nombre", "Apellido", "Tipo", "RUT", "Razón social", "Giro", "Email", "Teléfono", "Dirección",
+         "Límite crédito", "Crédito usado", "Crédito disponible", "% uso crédito",
+         "Puntos disponibles", "Puntos ganados", "Puntos usados"],
+        filas,
+        anchos=[7, 22, 18, 10, 13, 28, 22, 28, 14, 32, 14, 14, 16, 12, 12, 12, 12],
+        formatos={10: FORMATO_CLP, 11: FORMATO_CLP, 12: FORMATO_CLP},
+    )
+    nombre = f"clientes_{date.today().isoformat()}.xlsx"
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
+
+
+def _clientes_con_puntos(db: Session, clientes) -> list:
     # Puntos de todos los clientes en una consulta (antes: una por cliente, y además creaba
     # el registro dentro de este GET). Sin registro = 0 puntos, igual que antes.
     from database.models import PuntosCliente

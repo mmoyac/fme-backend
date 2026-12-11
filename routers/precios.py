@@ -115,7 +115,11 @@ def crear_precio(precio: PrecioCreate, db: Session = Depends(get_db), current_us
     **Validaciones:**
     - Producto y local deben existir y pertenecer al tenant
     - No debe existir otro precio activo para el mismo producto/local
-    
+
+    **Replicación:** si es el primer precio del producto en esa unidad de medida
+    (no existe en ningún local), se crea con el mismo monto en todos los locales
+    activos del tenant. Luego cada local se puede ajustar por separado.
+
     **Uso:** Backoffice - Asignar precio
     """
     # Verificar que producto y local existan y pertenezcan al tenant
@@ -146,9 +150,31 @@ def crear_precio(precio: PrecioCreate, db: Session = Depends(get_db), current_us
             detail=f"Ya existe un precio para este producto/local/unidad. Use PUT para actualizar."
         )
     
+    # ¿Es el primer precio del producto en esta unidad (en cualquier local)?
+    es_primer_precio = not db.query(Precio.id).filter(
+        Precio.producto_id == precio.producto_id,
+        Precio.unidad_medida_id == precio.unidad_medida_id
+    ).first()
+
     # Crear nuevo precio
     db_precio = Precio(**precio.model_dump())
     db.add(db_precio)
+
+    # Primer precio: replicar el mismo monto en los demás locales activos del tenant
+    if es_primer_precio:
+        otros_locales = db.query(Local.id).filter(
+            Local.tenant_id == current_user.tenant_id,
+            Local.activo == True,  # noqa: E712
+            Local.id != precio.local_id
+        ).all()
+        for (otro_local_id,) in otros_locales:
+            db.add(Precio(
+                producto_id=precio.producto_id,
+                local_id=otro_local_id,
+                unidad_medida_id=precio.unidad_medida_id,
+                monto_precio=precio.monto_precio
+            ))
+
     db.commit()
     db.refresh(db_precio)
     return db_precio
@@ -194,12 +220,16 @@ def actualizar_precio_por_producto_local(
     local_id: int,
     unidad_medida_id: int,
     precio_data: PrecioUpdate,
+    aplicar_todos_locales: bool = False,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_active_user)
 ):
     """
     Actualiza o crea el precio de un producto en un local y unidad específicos del tenant.
-    
+
+    Con `aplicar_todos_locales=true` el mismo monto se aplica (actualiza o crea)
+    en todos los demás locales activos del tenant para ese producto y unidad.
+
     **Uso:** Backoffice - Asignar/actualizar precio por producto/local/unidad
     """
     # Verificar que producto y local existan y pertenezcan al tenant
@@ -236,7 +266,31 @@ def actualizar_precio_por_producto_local(
             monto_precio=precio_data.monto_precio
         )
         db.add(db_precio)
-    
+
+    if aplicar_todos_locales:
+        otros_locales = [lid for (lid,) in db.query(Local.id).filter(
+            Local.tenant_id == current_user.tenant_id,
+            Local.activo == True,  # noqa: E712
+            Local.id != local_id
+        ).all()]
+        existentes = {
+            p.local_id: p for p in db.query(Precio).filter(
+                Precio.producto_id == producto_id,
+                Precio.unidad_medida_id == unidad_medida_id,
+                Precio.local_id.in_(otros_locales)
+            ).all()
+        } if otros_locales else {}
+        for otro_local_id in otros_locales:
+            if otro_local_id in existentes:
+                existentes[otro_local_id].monto_precio = precio_data.monto_precio
+            else:
+                db.add(Precio(
+                    producto_id=producto_id,
+                    local_id=otro_local_id,
+                    unidad_medida_id=unidad_medida_id,
+                    monto_precio=precio_data.monto_precio
+                ))
+
     db.commit()
     db.refresh(db_precio)
     return db_precio

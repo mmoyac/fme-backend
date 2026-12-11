@@ -560,6 +560,78 @@ def registrar_venta_en_caja(pedido: Pedido, usuario_actual_id: int, db: Session)
 from pydantic import BaseModel  # noqa: E402
 
 
+class _ExportarFacturasRequest(BaseModel):
+    ids: List[int] = []  # vacío = todas las facturas del tenant
+
+
+@router.post("/facturas/excel")
+def exportar_facturas_excel(
+    body: _ExportarFacturasRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user)
+):
+    """
+    Exporta a Excel las facturas de venta que se ven en la pantalla Facturas (el
+    backoffice envía los ids ya filtrados por búsqueda/estado SII/cancelados).
+    """
+    from datetime import date
+    from fastapi import Response
+    from sqlalchemy.orm import joinedload
+    from utils.excel import generar_xlsx, FORMATO_CLP
+
+    q = (
+        db.query(Pedido)
+        .options(
+            joinedload(Pedido.cliente), joinedload(Pedido.usuario),
+            joinedload(Pedido.estado_pedido), joinedload(Pedido.medio_pago),
+        )
+        .filter(Pedido.tenant_id == current_user.tenant_id, Pedido.tipo_documento_tributario_id == 1)
+    )
+    if body.ids:
+        q = q.filter(Pedido.id.in_(body.ids))
+    pedidos = q.order_by(Pedido.fecha_pedido.desc()).all()
+
+    from zoneinfo import ZoneInfo
+    _tz_cl = ZoneInfo("America/Santiago")
+
+    def _fecha(d):
+        # Excel no admite datetimes con zona horaria: se pasa a hora de Chile
+        if not d:
+            return None
+        return (d.astimezone(_tz_cl) if d.tzinfo else d).replace(tzinfo=None)
+
+    filas = []
+    for p in pedidos:
+        c = p.cliente
+        filas.append([
+            p.numero_pedido, p.id, _fecha(p.fecha_pedido),
+            (c.razon_social or c.nombre) if c else None, c.rut if c else None, c.giro if c else None,
+            p.usuario.nombre_completo if p.usuario else None,
+            p.monto_total or None,
+            p.estado_pedido.nombre if p.estado_pedido else None,
+            p.estado_sii, p.folio_sii, p.numero_dte, _fecha(p.fecha_envio_sii),
+            p.medio_pago.nombre if p.medio_pago else None,
+            "Sí" if p.es_pagado else "No",
+            p.observaciones_sii,
+        ])
+
+    contenido = generar_xlsx(
+        "Facturas",
+        ["N° Pedido", "ID", "Fecha", "Cliente / Razón social", "RUT", "Giro", "Vendedor", "Monto",
+         "Estado pedido", "Estado SII", "Folio SII", "N° DTE", "Fecha registro SII",
+         "Medio de pago", "Pagado", "Observaciones SII"],
+        filas,
+        anchos=[18, 7, 17, 32, 13, 24, 20, 13, 16, 13, 12, 12, 17, 16, 9, 36],
+        formatos={2: "dd-mm-yyyy hh:mm", 7: FORMATO_CLP, 12: "dd-mm-yyyy hh:mm"},
+    )
+    nombre = f"facturas_{date.today().isoformat()}.xlsx"
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
+
+
 class _ValidarEmail(BaseModel):
     email: str
 

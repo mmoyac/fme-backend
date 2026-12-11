@@ -371,3 +371,53 @@ def get_user_menu(current_user: User = Depends(get_current_active_user), db: Ses
     visibles = [m for m in role.menus if m.modulo is None or m.modulo in contratados]
     # Ordenar por campo 'orden'
     return sorted(visibles, key=lambda x: x.orden or 0)
+
+
+# ----------------------------------------------------------------------------- restablecer contraseña
+# Públicos (sin sesión). Ver services/restablecer_contrasena.py para el diseño y los límites por usuario.
+from pydantic import BaseModel as _BaseModel
+import time as _time
+
+_ventanas_ip_restablecer: dict = {}
+
+
+def _limitar_ip_restablecer(request: Request, accion: str, maximo: int) -> str:
+    """Límite por IP en memoria del proceso: frena abuso masivo (fuerza bruta o spam de correos)."""
+    ip = (request.headers.get("x-real-ip") or (request.client.host if request.client else "?")).strip()
+    clave = f"{accion}:{ip}"
+    ahora = _time.monotonic()
+    v = [t for t in _ventanas_ip_restablecer.get(clave, []) if ahora - t < 3600]
+    if len(v) >= maximo:
+        raise HTTPException(status_code=429, detail="Demasiadas solicitudes. Intenta más tarde.")
+    v.append(ahora)
+    _ventanas_ip_restablecer[clave] = v
+    return ip
+
+
+class _SolicitarRestablecer(_BaseModel):
+    email: str
+
+
+class _ConfirmarRestablecer(_BaseModel):
+    email: str
+    codigo: str
+    nueva_contrasena: str
+
+
+@router.post("/recuperar-contrasena/solicitar")
+def solicitar_restablecer_contrasena(datos: _SolicitarRestablecer, request: Request, db: Session = Depends(get_db)):
+    """Envía al correo un código para restablecer la contraseña. Responde lo mismo exista o no la cuenta."""
+    from services import restablecer_contrasena as rc
+    ip = _limitar_ip_restablecer(request, "solicitar", 10)
+    return rc.solicitar(db, datos.email, ip)
+
+
+@router.post("/recuperar-contrasena/confirmar")
+def confirmar_restablecer_contrasena(datos: _ConfirmarRestablecer, request: Request, db: Session = Depends(get_db)):
+    """Valida el código y cambia la contraseña."""
+    from services import restablecer_contrasena as rc
+    _limitar_ip_restablecer(request, "confirmar", 30)
+    try:
+        return rc.confirmar(db, datos.email, datos.codigo, datos.nueva_contrasena)
+    except rc.ErrorRestablecer as e:
+        raise HTTPException(status_code=400, detail=str(e))

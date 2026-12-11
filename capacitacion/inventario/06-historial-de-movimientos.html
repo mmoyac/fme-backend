@@ -111,6 +111,7 @@
   <tr><td><span class="chip azul">Transferencia</span></td><td>Una transferencia directa o una solicitud de transferencia finalizada (nota <em>"Transferencia por solicitud #N"</em>).</td><td>Local que envía → local que recibe</td></tr>
   <tr><td><span class="chip morado">Pedido</span></td><td>El descuento de stock de un pedido de venta (nota <em>"Descuento por pedido #N"</em>, usuario <em>sistema</em>).</td><td>Local que despacha → —</td></tr>
   <tr><td><span class="chip amar">Ajuste</span></td><td>La devolución de stock al cancelar un pedido (nota <em>"Devolución por cancelación de pedido #N"</em>).</td><td>— → local</td></tr>
+  <tr><td><span class="chip amar">Ajuste</span></td><td>Un administrador corrigió la cantidad de una compra ya recibida (nota <em>"Corrección de compra #N: cantidad 10 → 8"</em>). Se mueve solo la diferencia.</td><td>— → local si subió · local → — si bajó</td></tr>
   <tr><td><span class="chip naranjo">Merma</span></td><td>Una merma registrada desde Existencias (nota = el motivo).</td><td>Local → —</td></tr>
   <tr><td><span class="chip teal">Ajuste por conteo</span></td><td>Finalizar un conteo con diferencias. Trae el enlace <em>"Ver conteo #N"</em>.</td><td>Local → — si faltaba · — → local si sobraba</td></tr>
   <tr><td><span class="chip gris">PRODUCCION</span></td><td>Órdenes de producción: consumo de insumos (cantidad negativa) y producto terminado.</td><td>—</td></tr>

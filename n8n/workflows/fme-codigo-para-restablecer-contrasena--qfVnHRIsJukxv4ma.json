@@ -1,0 +1,68 @@
+{
+  "active": true,
+  "connections": {
+    "Webhook restablecer-contrasena": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Enviar código",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "id": "qfVnHRIsJukxv4ma",
+  "name": "FME - Código para restablecer contraseña",
+  "nodes": [
+    {
+      "name": "Webhook restablecer-contrasena",
+      "parameters": {
+        "httpMethod": "POST",
+        "options": {},
+        "path": "restablecer-contrasena",
+        "responseMode": "onReceived"
+      },
+      "position": [
+        260,
+        300
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "d13b0c8a-6b8b-4e62-8bdb-84abfeb10f17"
+    },
+    {
+      "credentials": {
+        "smtp": {
+          "id": "KRrMzVD5Mr26KBVI",
+          "name": "SMTP account"
+        }
+      },
+      "name": "Enviar código",
+      "parameters": {
+        "emailType": "html",
+        "fromEmail": "mmoyainfo@gmail.com",
+        "html": "=<div style=\"font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1e293b\"><h2 style=\"margin:0 0 12px\">{{ $json.body.empresa || 'Backoffice' }}</h2><p>Hola{{ $json.body.nombre ? ' ' + $json.body.nombre : '' }},</p><p>Recibimos una solicitud para restablecer la contraseña de tu cuenta. Usa este código:</p><p style=\"font-size:34px;letter-spacing:8px;font-weight:bold;background:#f1f5f9;padding:16px;text-align:center;border-radius:8px\">{{ $json.body.codigo }}</p><p>El código vence en {{ $json.body.minutos }} minutos.</p><p style=\"color:#64748b;font-size:13px\">Si no pediste cambiar tu contraseña, ignora este correo: tu contraseña actual sigue funcionando. Nunca te pediremos este código por teléfono ni por WhatsApp.</p></div>",
+        "options": {
+          "appendAttribution": false
+        },
+        "subject": "={{ $json.body.codigo }} es tu código para restablecer la contraseña{{ $json.body.empresa ? ' - ' + $json.body.empresa : '' }}",
+        "toEmail": "={{ $json.body.email }}"
+      },
+      "position": [
+        520,
+        300
+      ],
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1
+    }
+  ],
+  "settings": {
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "timezone": "America/Santiago"
+  }
+}
