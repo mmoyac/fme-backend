@@ -1478,7 +1478,17 @@ class Compra(Base):
     fecha_vencimiento = Column(Date, nullable=True)
     pago_historico = Column(Boolean, nullable=False, default=False, server_default='false')
 
+    # Origen en una orden de compra y conciliación de la factura (add-ordenes-de-compra).
+    # La diferencia contra la OC se calcula (services/ordenes_compra.py), no se persiste.
+    orden_compra_id = Column(Integer, ForeignKey("ordenes_compra.id", ondelete="SET NULL"), nullable=True, index=True)
+    factura_registrada_at = Column(DateTime(timezone=True), nullable=True)  # El admin ingresó la factura real
+    conciliada = Column(Boolean, nullable=False, default=False, server_default='false')
+    conciliacion_nota = Column(Text, nullable=True)
+    conciliada_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    conciliada_at = Column(DateTime(timezone=True), nullable=True)
+
     # Relaciones
+    orden_compra = relationship("OrdenCompra", foreign_keys=[orden_compra_id])
     proveedor = relationship("Proveedor", back_populates="compras")
     local = relationship("Local", back_populates="compras")
     tipo_documento_rel = relationship("TipoDocumento", back_populates="compras")
@@ -1510,6 +1520,21 @@ class Compra(Base):
     @property
     def saldo(self):
         return float(self._resumen_pago().saldo)
+
+    # --- Orden de compra de origen y conciliación (add-ordenes-de-compra) ---
+    @property
+    def orden_compra_codigo(self):
+        return self.orden_compra.codigo if self.orden_compra_id and self.orden_compra else None
+
+    @property
+    def diferencia_oc(self):
+        from services.ordenes_compra import diferencia_oc
+        return diferencia_oc(self)
+
+    @property
+    def estado_conciliacion(self):
+        from services.ordenes_compra import estado_conciliacion
+        return estado_conciliacion(self)
 
 
 class PagoCompra(Base):
@@ -1550,6 +1575,134 @@ class DetalleCompra(Base):
     # Relaciones
     compra = relationship("Compra", back_populates="detalles")
     producto = relationship("Producto", back_populates="detalles_compra")
+
+
+# --- Órdenes de compra y recepción de mercadería (add-ordenes-de-compra) ---
+
+class EstadoOrdenCompra:
+    BORRADOR = "BORRADOR"
+    EMITIDA = "EMITIDA"
+    RECIBIDA_PARCIAL = "RECIBIDA_PARCIAL"
+    RECIBIDA = "RECIBIDA"
+    CERRADA = "CERRADA"
+    ANULADA = "ANULADA"
+    PENDIENTES_RECEPCION = (EMITIDA, RECIBIDA_PARCIAL)
+
+
+class OrdenCompra(Base):
+    """Lo que se le pide a un proveedor. Solo el admin la gestiona; el local la recibe."""
+    __tablename__ = "ordenes_compra"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    numero = Column(Integer, nullable=False)  # Correlativo por tenant, se muestra como OC-000001
+    proveedor_id = Column(Integer, ForeignKey("proveedores.id", ondelete="RESTRICT"), nullable=False, index=True)
+    local_id = Column(Integer, ForeignKey("locales.id", ondelete="RESTRICT"), nullable=False, index=True)
+    estado = Column(String(20), nullable=False, default=EstadoOrdenCompra.BORRADOR,
+                    server_default=EstadoOrdenCompra.BORRADOR, index=True)
+    fecha_entrega_esperada = Column(Date, nullable=True)
+    notas = Column(Text, nullable=True)
+    monto_total = Column(Numeric(14, 2), nullable=False, default=0, server_default='0')  # Neto
+    creado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    emitida_at = Column(DateTime(timezone=True), nullable=True)
+    cerrada_at = Column(DateTime(timezone=True), nullable=True)  # Cierre con saldo o anulación
+    cerrada_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    motivo_cierre = Column(Text, nullable=True)
+
+    proveedor = relationship("Proveedor")
+    local = relationship("Local")
+    creado_por = relationship("User", foreign_keys=[creado_por_id])
+    detalles = relationship("DetalleOrdenCompra", back_populates="orden_compra",
+                            cascade="all, delete-orphan", order_by="DetalleOrdenCompra.id")
+    recepciones = relationship("RecepcionOC", back_populates="orden_compra",
+                               order_by="RecepcionOC.id")
+
+    __table_args__ = (
+        UniqueConstraint('tenant_id', 'numero', name='uix_orden_compra_tenant_numero'),
+    )
+
+    @property
+    def codigo(self) -> str:
+        return f"OC-{self.numero:06d}"
+
+    @property
+    def proveedor_nombre(self):
+        return self.proveedor.nombre if self.proveedor else None
+
+    @property
+    def local_nombre(self):
+        return self.local.nombre if self.local else None
+
+
+class DetalleOrdenCompra(Base):
+    """Línea de la OC: cantidad en unidad de compra y precio neto acordado."""
+    __tablename__ = "detalles_orden_compra"
+
+    id = Column(Integer, primary_key=True, index=True)
+    orden_compra_id = Column(Integer, ForeignKey("ordenes_compra.id", ondelete="CASCADE"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id", ondelete="RESTRICT"), nullable=False)
+    cantidad = Column(Numeric(12, 3), nullable=False)
+    precio_unitario = Column(Numeric(12, 2), nullable=False)
+
+    orden_compra = relationship("OrdenCompra", back_populates="detalles")
+    producto = relationship("Producto")
+
+    __table_args__ = (
+        UniqueConstraint('orden_compra_id', 'producto_id', name='uix_detalle_oc_producto'),
+    )
+
+
+class EstadoRecepcionOC:
+    EN_REVISION = "EN_REVISION"
+    CONFIRMADA = "CONFIRMADA"
+
+
+class RecepcionOC(Base):
+    """Recepción a ciegas de mercadería contra una OC, hecha en el local de entrega."""
+    __tablename__ = "recepciones_oc"
+
+    id = Column(Integer, primary_key=True, index=True)
+    orden_compra_id = Column(Integer, ForeignKey("ordenes_compra.id", ondelete="RESTRICT"), nullable=False, index=True)
+    local_id = Column(Integer, ForeignKey("locales.id", ondelete="RESTRICT"), nullable=False)
+    estado = Column(String(20), nullable=False, default=EstadoRecepcionOC.EN_REVISION,
+                    server_default=EstadoRecepcionOC.EN_REVISION)
+    reconteo_usado = Column(Boolean, nullable=False, default=False, server_default='false')
+    tipo_documento_id = Column(Integer, ForeignKey("tipos_documento_tributario.id", ondelete="RESTRICT"), nullable=False)
+    numero_documento = Column(String, nullable=True)
+    notas = Column(Text, nullable=True)
+    recibido_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    confirmada_at = Column(DateTime(timezone=True), nullable=True)
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="SET NULL"), nullable=True)
+
+    orden_compra = relationship("OrdenCompra", back_populates="recepciones")
+    recibido_por = relationship("User", foreign_keys=[recibido_por_id])
+    tipo_documento_rel = relationship("TipoDocumento")
+    detalles = relationship("DetalleRecepcionOC", back_populates="recepcion",
+                            cascade="all, delete-orphan", order_by="DetalleRecepcionOC.id")
+
+
+class DetalleRecepcionOC(Base):
+    """Lo contado de un producto. `detalle_oc_id` NULL = producto que no estaba en la OC."""
+    __tablename__ = "detalles_recepcion_oc"
+
+    id = Column(Integer, primary_key=True, index=True)
+    recepcion_id = Column(Integer, ForeignKey("recepciones_oc.id", ondelete="CASCADE"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id", ondelete="RESTRICT"), nullable=False)
+    detalle_oc_id = Column(Integer, ForeignKey("detalles_orden_compra.id", ondelete="SET NULL"), nullable=True)
+    cantidad_recibida = Column(Numeric(12, 3), nullable=False)
+    cantidad_rechazada = Column(Numeric(12, 3), nullable=False, default=0, server_default='0')
+    motivo_rechazo = Column(Text, nullable=True)
+    motivo_fuera_oc = Column(Text, nullable=True)
+    marcado_reconteo = Column(Boolean, nullable=False, default=False, server_default='false')
+
+    recepcion = relationship("RecepcionOC", back_populates="detalles")
+    producto = relationship("Producto")
+
+    @property
+    def cantidad_aceptada(self) -> float:
+        return float(self.cantidad_recibida or 0) - float(self.cantidad_rechazada or 0)
 
 
 # --------------------------------------------------
@@ -2363,6 +2516,21 @@ class PagoOnline(Base):
 
     pedido = relationship("Pedido")
     pasarela = relationship("PasarelaPago")
+
+
+class RestablecimientoContrasena(Base):
+    """Código para restablecer la contraseña de un usuario del backoffice (se guarda solo el hash)."""
+    __tablename__ = "restablecimientos_contrasena"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    codigo_hash = Column(String(64), nullable=False)          # HMAC-SHA256(código)
+    expira_en = Column(DateTime(timezone=True), nullable=False)
+    intentos = Column(Integer, nullable=False, default=0, server_default="0")
+    usado_en = Column(DateTime(timezone=True), nullable=True)
+    anulado = Column(Boolean, nullable=False, default=False, server_default="false")
+    ip = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class VerificacionEmail(Base):

@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.exc import IntegrityError, DataError
 from contextlib import contextmanager
@@ -12,6 +13,12 @@ from schemas import compras as schemas
 from routers.auth import get_current_active_user
 from services.costo_promedio import registrar_entrada_costo
 from services import cuentas_por_pagar as cxp
+from services.exportar_compras import generar_excel_compras
+from services.ingreso_compra import ingresar_compra
+from services import ordenes_compra as oc_svc
+from schemas import ordenes_compra as oc_schemas
+from utils.permisos import ROLES_ADMIN, verificar_rol
+from utils.alcance_local import es_admin
 
 router = APIRouter(
     prefix="/compras",
@@ -106,6 +113,7 @@ def _opciones_compra():
         joinedload(models.Compra.tipo_documento_rel),
         selectinload(models.Compra.pagos).joinedload(models.PagoCompra.medio_pago),
         selectinload(models.Compra.detalles),
+        joinedload(models.Compra.orden_compra),
     )
 
 
@@ -138,6 +146,39 @@ def get_compras(db: Session = Depends(get_db), current_user = Depends(get_curren
     return db.query(models.Compra).join(models.Local).options(*_opciones_compra()).filter(
         models.Local.tenant_id == current_user.tenant_id
     ).order_by(models.Compra.id.desc()).all()
+
+
+class _ExportarComprasRequest(BaseModel):
+    ids: List[int] = []  # vacío = todas las compras del tenant
+
+
+@router.post("/excel")
+def exportar_compras_excel(
+    body: _ExportarComprasRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """
+    Exporta a Excel las compras que se ven en la pantalla de Compras (el backoffice envía
+    los ids ya filtrados): hoja "Compras" con cabeceras y estado de pago, hoja "Detalle"
+    con los productos.
+    """
+    q = db.query(models.Compra).join(models.Local).options(
+        *_opciones_compra(),
+        joinedload(models.Compra.local),
+        selectinload(models.Compra.detalles).joinedload(models.DetalleCompra.producto),
+    ).filter(models.Local.tenant_id == current_user.tenant_id)
+    if body.ids:
+        q = q.filter(models.Compra.id.in_(body.ids))
+    compras = q.order_by(models.Compra.fecha_compra.desc(), models.Compra.id.desc()).all()
+
+    contenido = generar_excel_compras(compras)
+    nombre = f"compras_{date.today().isoformat()}.xlsx"
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -193,6 +234,9 @@ def get_compras_por_pagar(
             total_documento=float(r.total),
             monto_pagado=float(r.pagado),
             saldo=float(r.saldo),
+            orden_compra_codigo=compra.orden_compra_codigo,
+            estado_conciliacion=compra.estado_conciliacion,
+            diferencia_oc=compra.diferencia_oc,
         ))
 
     items.sort(key=lambda i: (i.fecha_vencimiento or date.max, i.id))
@@ -202,6 +246,68 @@ def get_compras_por_pagar(
             adeudado=float(adeudado), vencido=float(vencido),
             por_vencer_7d=float(por_vencer), cantidad=len(items),
         ),
+    )
+
+
+class _ExportarPorPagarRequest(BaseModel):
+    ids: List[int] = []  # vacío = todas (incluidas las pagadas)
+
+
+@router.post("/por-pagar/excel")
+def exportar_compras_por_pagar_excel(
+    body: _ExportarPorPagarRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """
+    Exporta a Excel las facturas de compra por pagar que se ven en pantalla (el
+    backoffice envía los ids ya filtrados). Reutiliza el cálculo de /por-pagar para
+    que saldos y estados coincidan con la pantalla.
+    """
+    from fastapi import Response
+    from utils.excel import generar_xlsx, FORMATO_CLP
+
+    datos = get_compras_por_pagar(
+        proveedor_id=None, estado=None, incluir_pagadas=True, db=db, current_user=current_user,
+    )
+    items = datos.items
+    if body.ids:
+        ids = set(body.ids)
+        items = [i for i in items if i.id in ids]
+
+    locales = {
+        l.id: l.nombre
+        for l in db.query(models.Local).filter(models.Local.tenant_id == current_user.tenant_id).all()
+    }
+    etiqueta_estado = {
+        cxp.PENDIENTE: "Pendiente", cxp.PARCIAL: "Parcial", cxp.VENCIDA: "Vencida",
+        cxp.PAGADA: "Pagada", cxp.PAGADA_HISTORICA: "Pagada (histórica)",
+    }
+
+    def _solo_fecha(f):
+        return f.date() if isinstance(f, datetime) else f
+
+    filas = [[
+        i.id, i.proveedor_nombre, locales.get(i.local_id),
+        "Nota de débito" if i.tipo_documento_codigo == "ND" else "Factura",
+        i.numero_documento, _solo_fecha(i.fecha_compra), i.fecha_vencimiento, i.dias_para_vencer,
+        i.total_documento, i.monto_pagado, i.saldo,
+        etiqueta_estado.get(i.estado_pago, i.estado_pago),
+    ] for i in items]
+
+    contenido = generar_xlsx(
+        "Compras por pagar",
+        ["ID compra", "Proveedor", "Local", "Tipo documento", "N° documento", "Fecha compra",
+         "Vencimiento", "Días para vencer", "Total", "Pagado", "Saldo", "Estado pago"],
+        filas,
+        anchos=[10, 30, 18, 15, 14, 13, 13, 10, 13, 13, 13, 18],
+        formatos={5: "dd-mm-yyyy", 6: "dd-mm-yyyy", 8: FORMATO_CLP, 9: FORMATO_CLP, 10: FORMATO_CLP},
+    )
+    nombre = f"compras_por_pagar_{date.today().isoformat()}.xlsx"
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
     )
 
 
@@ -309,6 +415,99 @@ def actualizar_cuenta_por_pagar(
     db.expire_all()
     return _compra_del_tenant(db, compra_id, current_user.tenant_id)
 
+def _exigir_sin_productos_de_inventario(db: Session, tenant_id: int, detalles) -> None:
+    """Los productos que afectan inventario solo entran por la recepción de una orden de
+    compra (add-ordenes-de-compra, D5). Las compras de operacionales siguen siendo directas."""
+    ids = {d.producto_id for d in detalles}
+    if not ids:
+        return
+    nombres = [n for (n,) in db.query(models.Producto.nombre).join(models.TipoProducto).filter(
+        models.Producto.id.in_(ids),
+        models.Producto.tenant_id == tenant_id,
+        models.TipoProducto.afecta_inventario.is_(True),
+    ).order_by(models.Producto.nombre).all()]
+    if nombres:
+        raise HTTPException(
+            status_code=400,
+            detail="Los productos de inventario se compran con una orden de compra: " + ", ".join(nombres),
+        )
+
+
+def _compra_con_oc_admin(db: Session, compra_id: int, current_user) -> models.Compra:
+    verificar_rol(current_user, ROLES_ADMIN)
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    if not compra.orden_compra_id:
+        raise HTTPException(status_code=400, detail="Esta compra no viene de una orden de compra")
+    return compra
+
+
+@router.patch("/{compra_id}/factura", response_model=schemas.CompraRead)
+def registrar_factura_compra(
+    compra_id: int,
+    datos: oc_schemas.RegistrarFactura,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """El admin ingresa la factura real del proveedor de una compra originada en una OC.
+    Si el total cuadra con lo esperado según la OC (con IVA), queda conciliada sola."""
+    compra = _compra_con_oc_admin(db, compra_id, current_user)
+    if datos.tipo_documento_id is not None:
+        codigo = _codigo_tipo_documento(db, datos.tipo_documento_id)
+        if codigo is None:
+            raise HTTPException(status_code=400, detail="Tipo de documento no válido")
+        compra.tipo_documento_id = datos.tipo_documento_id
+    else:
+        codigo = compra.tipo_documento_codigo
+    if not cxp.genera_deuda(codigo):
+        raise HTTPException(status_code=400, detail="Indica una factura o nota de débito")
+    nuevo_total = Decimal(str(datos.total_documento))
+    pagado = cxp.pagado_vigente(compra)
+    if nuevo_total < pagado:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El total ({_fmt_monto(nuevo_total)}) no puede ser menor que lo ya pagado ({_fmt_monto(pagado)})."
+        )
+    compra.numero_documento = datos.numero_documento.strip()
+    compra.total_documento = nuevo_total
+    compra.factura_registrada_at = datetime.now(timezone.utc)
+    cxp.aplicar_defectos(compra, codigo, _plazo_proveedor(db, compra.proveedor_id))
+    if nuevo_total == oc_svc.total_esperado(compra):
+        compra.conciliada = True
+        compra.conciliacion_nota = "Cuadra con la orden de compra"
+        compra.conciliada_por_id = current_user.id
+        compra.conciliada_at = datetime.now(timezone.utc)
+    else:
+        compra.conciliada = False
+        compra.conciliacion_nota = None
+        compra.conciliada_por_id = None
+        compra.conciliada_at = None
+    with _errores_bd_a_400(db, "registrar la factura"):
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.post("/{compra_id}/conciliar", response_model=schemas.CompraRead)
+def conciliar_compra(
+    compra_id: int,
+    body: oc_schemas.MotivoRequest,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Da por resuelta la diferencia entre la factura y la OC, dejando una observación."""
+    compra = _compra_con_oc_admin(db, compra_id, current_user)
+    if compra.factura_registrada_at is None:
+        raise HTTPException(status_code=400, detail="Registra primero la factura del proveedor")
+    compra.conciliada = True
+    compra.conciliacion_nota = body.motivo
+    compra.conciliada_por_id = current_user.id
+    compra.conciliada_at = datetime.now(timezone.utc)
+    with _errores_bd_a_400(db, "conciliar la compra"):
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
 @router.get("/{compra_id}", response_model=schemas.CompraRead)
 def get_compra(compra_id: int, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
     return _compra_del_tenant(db, compra_id, current_user.tenant_id)
@@ -322,7 +521,8 @@ def create_compra(compra: schemas.CompraCreate, db: Session = Depends(get_db), c
     ).first()
     if not local:
         raise HTTPException(status_code=404, detail="Local no encontrado o no pertenece a tu organización")
-    
+    _exigir_sin_productos_de_inventario(db, current_user.tenant_id, compra.detalles)
+
     # 1. Crear Cabecera (Estado PENDIENTE)
     nueva_compra = models.Compra(
         proveedor_id=compra.proveedor_id,
@@ -374,7 +574,11 @@ def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session
         raise HTTPException(status_code=404, detail="Compra no encontrada")
     
     if db_compra.estado == "RECIBIDA":
-        raise HTTPException(status_code=400, detail="No se puede modificar una compra ya recibida")
+        if not es_admin(current_user):
+            raise HTTPException(status_code=403, detail="Solo un administrador puede modificar una compra ya recibida")
+        return _corregir_cantidades_compra_recibida(db, db_compra, compra_data, current_user)
+
+    _exigir_sin_productos_de_inventario(db, current_user.tenant_id, compra_data.detalles)
 
     codigo_nuevo = _codigo_tipo_documento(db, compra_data.tipo_documento_id)
     if not cxp.genera_deuda(codigo_nuevo) and cxp.pagado_vigente(db_compra) > 0:
@@ -422,6 +626,83 @@ def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session
         db.commit()
     db.expire_all()
     return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+def _corregir_cantidades_compra_recibida(db: Session, db_compra: models.Compra, compra_data: schemas.CompraCreate, current_user):
+    """Corrige las cantidades de una compra RECIBIDA (solo admin).
+
+    Solo cambian las cantidades de las líneas existentes: proveedor, local, documento,
+    productos y precios quedan como estaban. El stock del local se ajusta por la
+    diferencia (convertida a unidad de inventario) y queda un movimiento AJUSTE.
+    Si la cantidad sube, la diferencia entra al costo promedio al precio de la línea;
+    si baja, el costo promedio no cambia (igual que cualquier salida).
+    """
+    nuevas = {}
+    for det in compra_data.detalles:
+        if det.producto_id in nuevas:
+            raise HTTPException(status_code=400, detail="Hay un producto repetido en el detalle.")
+        if float(det.cantidad) <= 0:
+            raise HTTPException(status_code=400, detail="Las cantidades deben ser mayores que cero.")
+        nuevas[det.producto_id] = det.cantidad
+
+    actuales = {d.producto_id: d for d in db_compra.detalles}
+    if set(nuevas) != set(actuales):
+        raise HTTPException(
+            status_code=400,
+            detail="En una compra recibida solo se pueden cambiar cantidades: no se agregan ni quitan productos."
+        )
+
+    usuario = getattr(current_user, "email", None) or getattr(current_user, "username", None) or "admin"
+    with _errores_bd_a_400(db, "corregir la compra recibida"):
+        total_compra = 0
+        for producto_id, det in actuales.items():
+            nueva = Decimal(str(nuevas[producto_id]))
+            diferencia = nueva - Decimal(str(det.cantidad))
+            if diferencia != 0:
+                producto = db.query(models.Producto).filter(models.Producto.id == producto_id).first()
+                factor = Decimal(str(producto.factor_conversion_compra)) if (producto and producto.factor_conversion_compra) else Decimal("1")
+                delta_inv = diferencia * factor
+
+                inventario = db.query(models.Inventario).filter(
+                    models.Inventario.producto_id == producto_id,
+                    models.Inventario.local_id == db_compra.local_id
+                ).first()
+                if not inventario:
+                    inventario = models.Inventario(producto_id=producto_id, local_id=db_compra.local_id, cantidad_stock=0)
+                    db.add(inventario)
+
+                if delta_inv > 0 and producto:
+                    # Igual que al recibir: el costo promedio se calcula ANTES de sumar al stock
+                    registrar_entrada_costo(db, producto.id, delta_inv, Decimal(str(det.precio_unitario)) / factor)
+
+                inventario.cantidad_stock = Decimal(str(inventario.cantidad_stock or 0)) + delta_inv
+
+                db.add(models.MovimientoInventario(
+                    producto_id=producto_id,
+                    local_origen_id=db_compra.local_id if delta_inv < 0 else None,
+                    local_destino_id=db_compra.local_id if delta_inv > 0 else None,
+                    cantidad=abs(delta_inv),
+                    tipo_movimiento="AJUSTE",
+                    referencia_id=db_compra.id,
+                    notas=f"Corrección de compra #{db_compra.id}: cantidad {float(det.cantidad):g} → {float(nueva):g}",
+                    usuario=usuario,
+                    usuario_id=current_user.id,
+                ))
+                det.cantidad = nueva
+            total_compra += float(det.cantidad) * float(det.precio_unitario)
+
+        db_compra.monto_total = total_compra
+
+        # Cuenta por pagar: el total de la factura puede corregirse junto con las cantidades
+        if compra_data.total_documento is not None:
+            nuevo_total = Decimal(str(compra_data.total_documento))
+            if nuevo_total < cxp.pagado_vigente(db_compra):
+                raise HTTPException(status_code=400, detail="El total de la factura no puede ser menor que lo ya pagado.")
+            db_compra.total_documento = nuevo_total
+        if compra_data.fecha_vencimiento is not None:
+            db_compra.fecha_vencimiento = compra_data.fecha_vencimiento
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, db_compra.id, current_user.tenant_id)
 
 @router.delete("/{compra_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_compra(
@@ -476,45 +757,8 @@ def recibir_compra(compra_id: int, db: Session = Depends(get_db), current_user =
     if db_compra.estado == "RECIBIDA":
         raise HTTPException(status_code=400, detail="La compra ya fue recibida")
 
-    # Procesar Inventario y Costos
-    for det in db_compra.detalles:
-        # A. Actualizar Inventario
-        inventario = db.query(models.Inventario).filter(
-            models.Inventario.producto_id == det.producto_id,
-            models.Inventario.local_id == db_compra.local_id
-        ).first()
-
-        if not inventario:
-            inventario = models.Inventario(
-                producto_id=det.producto_id,
-                local_id=db_compra.local_id,
-                cantidad_stock=0
-            )
-            db.add(inventario)
-        
-        # Aplicar factor de conversión si el producto se compra en una unidad diferente
-        # Ej: se compran 2 sacos de 25 kg → se suman 50 kg al inventario
-        producto = db.query(models.Producto).filter(models.Producto.id == det.producto_id).first()
-        factor = float(producto.factor_conversion_compra) if (producto and producto.factor_conversion_compra) else 1.0
-        cantidad_en_unidad_inventario = float(det.cantidad) * factor
-
-        # Costo promedio ponderado: se calcula ANTES de sumar al stock (add-valorizacion-inventario)
-        if producto:
-            registrar_entrada_costo(
-                db, producto.id, cantidad_en_unidad_inventario, float(det.precio_unitario) / factor
-            )
-
-        inventario.cantidad_stock = float(inventario.cantidad_stock) + cantidad_en_unidad_inventario
-
-        # B. Actualizar último costo del Producto
-        # precio_compra se guarda POR UNIDAD DE COMPRA (ej: saco), igual que en el formulario de
-        # productos y en el costeo de recetas (que lo divide por factor_conversion_compra).
-        # Antes se guardaba ya dividido por el factor y la receta dividía dos veces.
-        # El costo por unidad de inventario (ej: kg) vive en costo_promedio.
-        if producto:
-            producto.precio_compra = float(det.precio_unitario)
-    
-    db_compra.estado = "RECIBIDA"
+    # Inventario, costo promedio y precio de compra (misma lógica que la recepción de OC)
+    ingresar_compra(db, db_compra)
     with _errores_bd_a_400(db, "recibir la compra"):
         db.commit()
     db.expire_all()

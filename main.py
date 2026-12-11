@@ -19,6 +19,7 @@ from utils.modulos import require_modulo
 
 # Importar routers
 from routers import inventario, productos, locales, precios, pedidos, movimientos_inventario, clientes, dashboard, auth, admin_users, admin_utils, pagos_online, maestras, recetas, produccion, compras, cheques, puntos, caja, enrolamiento, gemini_vision, precios_proveedor, stock_cajas, alertas, tipos_pedido, despachos, configuracion, debug_menu, admin_configuracion_landing, tenants, etiquetas, paleta_colores, solicitudes_transferencia, locales_cliente, preventa, hojas_ruta, vehiculos, comisiones, canales_venta, cobranza, notas_credito, devoluciones, superadmin, oauth, notifications, ordenes_trabajo, cotizaciones, conteos_inventario, capacitacion, tarifas_delivery
+from routers import ordenes_compra
 
 
 app = FastAPI(
@@ -219,6 +220,7 @@ app.include_router(maestras.router, prefix="/api/maestras", tags=["Tablas Maestr
 app.include_router(recetas.router, prefix="/api/recetas", tags=["Recetas"], dependencies=[Depends(require_modulo("produccion")), Depends(get_current_active_user)])
 app.include_router(produccion.router, prefix="/api", tags=["Producción"], dependencies=[Depends(require_modulo("produccion"))])
 app.include_router(compras.router, prefix="/api", tags=["Compras"], dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
+app.include_router(ordenes_compra.router, prefix="/api", dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
 app.include_router(cheques.router, prefix="/api/cheques", tags=["Cheques"], dependencies=[Depends(require_modulo("cobranza")), Depends(get_current_active_user)])
 app.include_router(cobranza.router, prefix="/api/cobranza", tags=["Cobranza"], dependencies=[Depends(require_modulo("cobranza")), Depends(get_current_active_user)])
 app.include_router(notas_credito.router, prefix="/api/notas-credito", tags=["Notas de Crédito"], dependencies=[Depends(require_modulo("cobranza")), Depends(get_current_active_user)])

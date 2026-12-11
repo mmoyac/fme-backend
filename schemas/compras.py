@@ -104,6 +104,14 @@ class CompraRead(CompraBase):
     monto_pagado: float
     saldo: float
     pagos: List[PagoCompraRead] = []
+    # Orden de compra de origen y conciliación de la factura (add-ordenes-de-compra)
+    orden_compra_id: Optional[int] = None
+    orden_compra_codigo: Optional[str] = None
+    estado_conciliacion: Optional[str] = None  # PENDIENTE_FACTURA, CON_DIFERENCIA, CONCILIADA
+    diferencia_oc: Optional[float] = None  # total facturado − esperado según OC (con IVA)
+    factura_registrada_at: Optional[datetime] = None
+    conciliacion_nota: Optional[str] = None
+    conciliada_at: Optional[datetime] = None
 
     class Config:
         orm_mode = True
@@ -129,6 +137,9 @@ class CompraPorPagar(BaseModel):
     total_documento: float
     monto_pagado: float
     saldo: float
+    orden_compra_codigo: Optional[str] = None
+    estado_conciliacion: Optional[str] = None
+    diferencia_oc: Optional[float] = None
 
 class ComprasPorPagarResponse(BaseModel):
     items: List[CompraPorPagar]

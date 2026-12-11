@@ -52,6 +52,8 @@ MODULO_POR_HREF: dict[str, str] = {
     "/admin/pedidos/cajas": "preventa",
     "/admin/inventario": "inventario",
     "/admin/compras": "compras",
+    "/admin/compras/ordenes": "compras",
+    "/admin/compras/recepcion": "compras",
     "/admin/facturas": "compras",
     "/admin/recepcion": "compras",
     "/admin/produccion": "produccion",
