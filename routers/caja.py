@@ -28,11 +28,39 @@ from utils.pdf_reports import generar_pdf_cierre_caja
 router = APIRouter()
 
 
+CODIGO_EFECTIVO = "EFECTIVO"
+
+
+def _mueve_efectivo():
+    """La operación mueve billetes de la gaveta: sin medio de pago (apertura, ingresos/egresos
+    manuales sin medio) o pagada en efectivo. Tarjeta, transferencia, cheque o crédito no."""
+    return or_(
+        OperacionCaja.medio_pago_id.is_(None),
+        OperacionCaja.medio_pago.has(MedioPago.codigo == CODIGO_EFECTIVO),
+    )
+
+
+def ventas_por_medio(turno: TurnoCaja, db: Session) -> list:
+    """Total de ventas del turno agrupado por medio de pago (para el arqueo)."""
+    filas = db.query(MedioPago.nombre, func.sum(OperacionCaja.monto)).select_from(OperacionCaja).outerjoin(
+        MedioPago, MedioPago.id == OperacionCaja.medio_pago_id
+    ).filter(
+        OperacionCaja.turno_caja_id == turno.id,
+        OperacionCaja.tipo_operacion == TipoOperacionCaja.VENTA,
+    ).group_by(MedioPago.nombre).all()
+    return sorted(
+        ({"medio_pago": nombre or "Sin medio de pago", "total": total or Decimal("0.00")} for nombre, total in filas),
+        key=lambda x: -x["total"],
+    )
+
+
 def calcular_efectivo_esperado(turno: TurnoCaja, db: Session) -> Decimal:
-    """Calcula el efectivo esperado en caja basado en las operaciones."""
+    """Efectivo que debería haber en la gaveta: solo cuenta operaciones en efectivo
+    (las ventas con tarjeta o transferencia no entran a la caja física)."""
     total_operaciones = db.query(func.sum(OperacionCaja.monto)).filter(
         and_(
             OperacionCaja.turno_caja_id == turno.id,
+            _mueve_efectivo(),
             or_(
                 OperacionCaja.tipo_operacion == TipoOperacionCaja.APERTURA,
                 OperacionCaja.tipo_operacion == TipoOperacionCaja.VENTA,
@@ -44,6 +72,7 @@ def calcular_efectivo_esperado(turno: TurnoCaja, db: Session) -> Decimal:
     total_egresos = db.query(func.sum(OperacionCaja.monto)).filter(
         and_(
             OperacionCaja.turno_caja_id == turno.id,
+            _mueve_efectivo(),
             or_(
                 OperacionCaja.tipo_operacion == TipoOperacionCaja.EGRESO,
                 OperacionCaja.tipo_operacion == TipoOperacionCaja.DEVOLUCION
@@ -522,7 +551,8 @@ def obtener_estado_caja(
         estado.total_ingresos = total_ingresos
         estado.total_egresos = total_egresos
         estado.efectivo_esperado = efectivo_esperado
-    
+        estado.ventas_por_medio = ventas_por_medio(turno_activo, db)
+
     return estado
 
 

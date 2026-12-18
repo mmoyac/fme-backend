@@ -102,6 +102,11 @@ class TurnoCajaConOperaciones(TurnoCajaResponse):
     model_config = ConfigDict(from_attributes=True)
 
 
+class VentaPorMedio(BaseModel):
+    medio_pago: str
+    total: Decimal
+
+
 class EstadoCajaVendedor(BaseModel):
     """Schema para el estado actual de caja de un vendedor."""
     vendedor_id: int
@@ -114,6 +119,7 @@ class EstadoCajaVendedor(BaseModel):
     total_ingresos: Decimal = 0.00
     total_egresos: Decimal = 0.00
     efectivo_esperado: Decimal = 0.00
+    ventas_por_medio: List[VentaPorMedio] = []
 
     model_config = ConfigDict(from_attributes=True)
 

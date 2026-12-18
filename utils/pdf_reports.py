@@ -12,6 +12,19 @@ from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 
+def _ventas_por_medio_pdf(operaciones: List[Dict[str, Any]]) -> list:
+    """Filas "Ventas en <medio>" para el arqueo: solo las de efectivo deben estar en la gaveta."""
+    totales: Dict[str, float] = {}
+    for op in operaciones:
+        if op.get('tipo_operacion') == 'VENTA':
+            medio = op.get('medio_pago_nombre') or 'Sin medio de pago'
+            totales[medio] = totales.get(medio, 0) + float(op.get('monto', 0))
+    if not totales:
+        return []
+    filas = [[f"  Ventas en {m}", f"${t:,.0f}"] for m, t in sorted(totales.items(), key=lambda x: -x[1])]
+    return filas + [["", ""]]
+
+
 def generar_pdf_cierre_caja(turno_data: Dict[str, Any], operaciones: List[Dict[str, Any]]) -> BytesIO:
     """
     Genera un PDF con el reporte de cierre de caja.
@@ -110,6 +123,7 @@ def generar_pdf_cierre_caja(turno_data: Dict[str, Any], operaciones: List[Dict[s
         ["Total Egresos", f"${-total_egresos:,.0f}"],
         ["Total Devoluciones", f"${-total_devoluciones:,.0f}"],
         ["", ""],
+        *_ventas_por_medio_pdf(operaciones),
         ["Efectivo Esperado", f"${efectivo_esperado:,.0f}"],
         ["Efectivo Real", f"${efectivo_real:,.0f}"],
         ["", ""],
@@ -124,10 +138,10 @@ def generar_pdf_cierre_caja(turno_data: Dict[str, Any], operaciones: List[Dict[s
         ('SPAN', (0, 0), (0, 0)),
         ('BACKGROUND', (0, 0), (-1, 0), colors.lightgreen),
         ('BACKGROUND', (0, 1), (-1, 1), colors.white),
-        ('FONTNAME', (0, 2), (0, 9), 'Helvetica'),
-        ('FONTNAME', (0, 11), (0, 11), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 11), (-1, 11), 12),
-        ('BACKGROUND', (0, 11), (-1, 11), colors.lightyellow if diferencia == 0 else colors.lightcoral if diferencia < 0 else colors.lightgreen),
+        ('FONTNAME', (0, 2), (0, -2), 'Helvetica'),
+        ('FONTNAME', (0, -1), (0, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, -1), (-1, -1), 12),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.lightyellow if diferencia == 0 else colors.lightcoral if diferencia < 0 else colors.lightgreen),
         ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('GRID', (0, 0), (-1, -1), 1, colors.black),
