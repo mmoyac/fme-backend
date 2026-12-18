@@ -2,7 +2,7 @@
 """
 Modelos de la base de datos con SQLAlchemy ORM.
 """
-from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, Text, Table, Numeric, Enum, Date, LargeBinary
+from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, UniqueConstraint, Index, Text, Table, Numeric, Enum, Date, LargeBinary, Time
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from sqlalchemy.dialects.postgresql import JSON, JSONB, UUID as PG_UUID
@@ -66,6 +66,10 @@ class Tenant(Base):
     correlativo_cotizacion = Column(Integer, default=0, nullable=False)  # Correlativo para cotizaciones
     correlativo_ot = Column(Integer, default=0, nullable=False)  # Correlativo para órdenes de trabajo
     google_sheet_id = Column(String(200), nullable=True)  # ID del Google Sheet para importación de datos
+    # add-preventa-clientes-masas: hora de corte de pre-ventas (America/Santiago) y local donde se producen
+    preventa_hora_corte = Column(Time, nullable=False, server_default="14:00")
+    # Sin FK a propósito: una segunda FK tenants<->locales vuelve ambiguas las relaciones Tenant/Local. Se valida en código.
+    preventa_local_produccion_id = Column(Integer, nullable=True)
     
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -679,7 +683,7 @@ class Cliente(Base):
     )
     telefono = Column(String)
     direccion = Column(String)
-    # comuna eliminado
+    comuna = Column(String(100), nullable=True)  # comuna de la dirección (despacho de pre-ventas)
     
     # Campos tributarios
     rut = Column(String, nullable=True, index=True)  # RUT para facturas
@@ -989,6 +993,7 @@ class Pedido(Base):
     # Entrega (change add-modalidad-entrega-pedido)
     modalidad_entrega = Column(String(10), nullable=False, default="RETIRO", server_default="RETIRO")  # RETIRO | DESPACHO
     fecha_entrega = Column(DateTime(timezone=True), nullable=True)
+    fecha_compromiso = Column(DateTime(timezone=True), nullable=True, index=True)  # Pre-venta a cliente: fecha y hora comprometida (add-preventa-clientes-masas)
     entregado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     retirado_por_nombre = Column(String(120), nullable=True)
     retirado_por_rut = Column(String(12), nullable=True)
@@ -1048,6 +1053,35 @@ class Pedido(Base):
     notas_credito = relationship("NotaCredito", back_populates="pedido")
     devoluciones = relationship("Devolucion", back_populates="pedido")
     cotizacion = relationship("Cotizacion", back_populates="pedidos")
+    pagos = relationship("PagoPedido", back_populates="pedido", cascade="all, delete-orphan", order_by="PagoPedido.id")
+
+
+class PagoPedido(Base):
+    """Pagos de un pedido: abonos, saldo y devoluciones (add-preventa-clientes-masas)."""
+    __tablename__ = "pagos_pedido"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    pedido_id = Column(Integer, ForeignKey("pedidos.id", ondelete="CASCADE"), nullable=False, index=True)
+    tipo = Column(String(12), nullable=False)  # ABONO | SALDO | DEVOLUCION
+    monto = Column(Numeric(12, 2), nullable=False)  # Negativo en DEVOLUCION
+    medio_pago_id = Column(Integer, ForeignKey("medios_pago.id", ondelete="RESTRICT"), nullable=False)
+    turno_caja_id = Column(Integer, ForeignKey("turnos_caja.id", ondelete="SET NULL"), nullable=True)
+    usuario_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    fecha = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    observaciones = Column(Text, nullable=True)
+
+    pedido = relationship("Pedido", back_populates="pagos")
+    medio_pago = relationship("MedioPago")
+    usuario = relationship("User")
+
+
+class PreventaOrdenProduccion(Base):
+    """Vínculo entre pre-ventas a clientes y las OP que las cubren (add-preventa-clientes-masas)."""
+    __tablename__ = "preventa_orden_produccion"
+
+    pedido_id = Column(Integer, ForeignKey("pedidos.id", ondelete="CASCADE"), primary_key=True)
+    orden_produccion_id = Column(Integer, ForeignKey("ordenes_produccion.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
 class Cheque(Base):
@@ -1487,7 +1521,13 @@ class Compra(Base):
     conciliada_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     conciliada_at = Column(DateTime(timezone=True), nullable=True)
 
+    # Compra con boleta pagada con caja chica (add-compras-boleta-caja-chica): los precios
+    # incluyen IVA y ese monto es el costo (IVA de boleta no recuperable).
+    caja_chica_id = Column(Integer, ForeignKey("cajas_chicas.id", ondelete="SET NULL"), nullable=True, index=True)
+    precios_con_iva = Column(Boolean, nullable=False, default=False, server_default='false')
+
     # Relaciones
+    caja_chica = relationship("CajaChica", foreign_keys=[caja_chica_id])
     orden_compra = relationship("OrdenCompra", foreign_keys=[orden_compra_id])
     proveedor = relationship("Proveedor", back_populates="compras")
     local = relationship("Local", back_populates="compras")
@@ -1495,6 +1535,11 @@ class Compra(Base):
     detalles = relationship("DetalleCompra", back_populates="compra", cascade="all, delete-orphan")
     pagos = relationship("PagoCompra", back_populates="compra", cascade="all, delete-orphan",
                          order_by="(PagoCompra.fecha, PagoCompra.id)")
+    # Notas de crédito y devoluciones a proveedor (add-devolucion-nota-credito-proveedor)
+    notas_credito_proveedor = relationship("NotaCreditoProveedor", back_populates="compra",
+                                           cascade="all, delete-orphan", order_by="NotaCreditoProveedor.id")
+    devoluciones_proveedor = relationship("DevolucionProveedor", back_populates="compra",
+                                          cascade="all, delete-orphan", order_by="DevolucionProveedor.id")
 
     # --- Campos calculados expuestos en CompraRead ---
     @property
@@ -1521,7 +1566,33 @@ class Compra(Base):
     def saldo(self):
         return float(self._resumen_pago().saldo)
 
+    # --- Notas de crédito de proveedor (add-devolucion-nota-credito-proveedor) ---
+    @property
+    def total_factura(self):
+        return float(self._resumen_pago().total_factura)
+
+    @property
+    def total_nc(self):
+        return float(self._resumen_pago().total_nc)
+
+    @property
+    def saldo_a_favor(self):
+        return float(self._resumen_pago().saldo_a_favor)
+
+    @property
+    def nc_pendientes(self):
+        return sum(1 for nc in (self.notas_credito_proveedor or []) if nc.estado == "PENDIENTE")
+
+    @property
+    def monto_nc_pendiente(self):
+        return float(sum(float(nc.monto_esperado or 0) for nc in (self.notas_credito_proveedor or [])
+                         if nc.estado == "PENDIENTE"))
+
     # --- Orden de compra de origen y conciliación (add-ordenes-de-compra) ---
+    @property
+    def caja_chica_nombre(self):
+        return self.caja_chica.nombre if self.caja_chica_id and self.caja_chica else None
+
     @property
     def orden_compra_codigo(self):
         return self.orden_compra.codigo if self.orden_compra_id and self.orden_compra else None
@@ -1530,6 +1601,14 @@ class Compra(Base):
     def diferencia_oc(self):
         from services.ordenes_compra import diferencia_oc
         return diferencia_oc(self)
+
+    @property
+    def total_esperado_oc(self):
+        """Lo aceptado a precio de la OC con IVA, menos lo devuelto (add-devolucion-nota-credito-proveedor)."""
+        if not self.orden_compra_id:
+            return None
+        from services.ordenes_compra import total_esperado
+        return float(total_esperado(self))
 
     @property
     def estado_conciliacion(self):
@@ -1575,6 +1654,67 @@ class DetalleCompra(Base):
     # Relaciones
     compra = relationship("Compra", back_populates="detalles")
     producto = relationship("Producto", back_populates="detalles_compra")
+
+    @property
+    def cantidad_devuelta(self) -> float:
+        """Devuelto al proveedor (unidad de compra), sin devoluciones anuladas."""
+        total = 0.0
+        for dv in (self.compra.devoluciones_proveedor if self.compra else []) or []:
+            if dv.estado != EstadoDevolucionProveedor.REGISTRADA:
+                continue
+            total += sum(float(d.cantidad) for d in dv.detalles if d.producto_id == self.producto_id)
+        return total
+
+
+# --- Caja chica por local (add-compras-boleta-caja-chica) ---
+
+class CajaChica(Base):
+    """Fondo de caja chica de un local. El saldo se calcula (services/caja_chica.py):
+    cargas y ajustes vigentes menos el monto_total de las compras pagadas con ella."""
+    __tablename__ = "cajas_chicas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    local_id = Column(Integer, ForeignKey("locales.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    nombre = Column(String(100), nullable=False)
+    fondo_asignado = Column(Numeric(12, 2), nullable=False, default=0, server_default='0')
+    activa = Column(Boolean, nullable=False, default=True, server_default='true')
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    local = relationship("Local")
+    movimientos = relationship("MovimientoCajaChica", back_populates="caja_chica", cascade="all, delete-orphan",
+                               order_by="(MovimientoCajaChica.fecha, MovimientoCajaChica.id)")
+
+    @property
+    def local_nombre(self):
+        return self.local.nombre if self.local else None
+
+
+class TipoMovimientoCajaChica:
+    CARGA = "CARGA"
+    AJUSTE = "AJUSTE"
+    TODOS = (CARGA, AJUSTE)
+
+
+class MovimientoCajaChica(Base):
+    """Carga (fondo inicial o reposición) o ajuste de una caja chica. Las compras no son
+    movimientos: se descuentan por Compra.caja_chica_id."""
+    __tablename__ = "movimientos_caja_chica"
+
+    id = Column(Integer, primary_key=True, index=True)
+    caja_chica_id = Column(Integer, ForeignKey("cajas_chicas.id", ondelete="CASCADE"), nullable=False, index=True)
+    tipo = Column(String(10), nullable=False)  # CARGA | AJUSTE
+    fecha = Column(Date, nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)  # CARGA > 0; AJUSTE puede ser negativo
+    descripcion = Column(Text, nullable=False)
+    creado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    anulado = Column(Boolean, nullable=False, default=False, server_default='false')
+    anulado_motivo = Column(Text, nullable=True)
+    anulado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    anulado_at = Column(DateTime(timezone=True), nullable=True)
+
+    caja_chica = relationship("CajaChica", back_populates="movimientos")
 
 
 # --- Órdenes de compra y recepción de mercadería (add-ordenes-de-compra) ---
@@ -1703,6 +1843,120 @@ class DetalleRecepcionOC(Base):
     @property
     def cantidad_aceptada(self) -> float:
         return float(self.cantidad_recibida or 0) - float(self.cantidad_rechazada or 0)
+
+
+# --------------------------------------------------
+# Notas de crédito y devoluciones a proveedor (add-devolucion-nota-credito-proveedor)
+# --------------------------------------------------
+
+class EstadoNCProveedor:
+    PENDIENTE = "PENDIENTE"
+    REGISTRADA = "REGISTRADA"
+    DESCARTADA = "DESCARTADA"
+
+
+class OrigenNCProveedor:
+    RECHAZO_RECEPCION = "RECHAZO_RECEPCION"
+    DEVOLUCION = "DEVOLUCION"
+    OTRO = "OTRO"
+
+
+class NotaCreditoProveedor(Base):
+    """NC que emite el proveedor sobre una factura de compra. Solo las REGISTRADA descuentan
+    la deuda; el total de la factura (Compra.total_documento) nunca se modifica."""
+    __tablename__ = "notas_credito_proveedor"
+    __table_args__ = (
+        Index("uq_nc_proveedor_numero_registrada", "tenant_id", "proveedor_id", "numero_documento",
+              unique=True, postgresql_where="estado = 'REGISTRADA'"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="CASCADE"), nullable=False, index=True)
+    proveedor_id = Column(Integer, ForeignKey("proveedores.id", ondelete="RESTRICT"), nullable=False, index=True)
+    devolucion_id = Column(Integer, ForeignKey("devoluciones_proveedor.id", ondelete="SET NULL"), nullable=True)
+    recepcion_oc_id = Column(Integer, ForeignKey("recepciones_oc.id", ondelete="SET NULL"), nullable=True)
+    origen = Column(String(20), nullable=False)
+    estado = Column(String(20), nullable=False, default=EstadoNCProveedor.PENDIENTE,
+                    server_default=EstadoNCProveedor.PENDIENTE, index=True)
+    monto_esperado = Column(Numeric(12, 2), nullable=True)
+    monto_total = Column(Numeric(12, 2), nullable=True)  # real, con IVA; NULL mientras está pendiente
+    numero_documento = Column(String, nullable=True)
+    fecha_emision = Column(Date, nullable=True)
+    motivo = Column(Text, nullable=True)
+    motivo_descarte = Column(Text, nullable=True)
+    creado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    registrada_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    registrada_at = Column(DateTime(timezone=True), nullable=True)
+    descartada_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    descartada_at = Column(DateTime(timezone=True), nullable=True)
+
+    compra = relationship("Compra", back_populates="notas_credito_proveedor")
+    proveedor = relationship("Proveedor")
+    devolucion = relationship("DevolucionProveedor", back_populates="nota_credito", foreign_keys=[devolucion_id])
+
+    @property
+    def proveedor_nombre(self):
+        return self.proveedor.nombre if self.proveedor else None
+
+    @property
+    def compra_numero_documento(self):
+        return self.compra.numero_documento if self.compra else None
+
+
+class EstadoDevolucionProveedor:
+    REGISTRADA = "REGISTRADA"
+    ANULADA = "ANULADA"
+
+
+class DevolucionProveedor(Base):
+    """Devolución al proveedor de mercadería de una compra ya recibida. No modifica la compra."""
+    __tablename__ = "devoluciones_proveedor"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="CASCADE"), nullable=False, index=True)
+    local_id = Column(Integer, ForeignKey("locales.id", ondelete="RESTRICT"), nullable=False)
+    estado = Column(String(20), nullable=False, default=EstadoDevolucionProveedor.REGISTRADA,
+                    server_default=EstadoDevolucionProveedor.REGISTRADA)
+    motivo = Column(Text, nullable=False)
+    motivo_anulacion = Column(Text, nullable=True)
+    creado_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    anulada_por_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    anulada_at = Column(DateTime(timezone=True), nullable=True)
+
+    compra = relationship("Compra", back_populates="devoluciones_proveedor")
+    detalles = relationship("DetalleDevolucionProveedor", back_populates="devolucion",
+                            cascade="all, delete-orphan", order_by="DetalleDevolucionProveedor.id")
+    nota_credito = relationship("NotaCreditoProveedor", back_populates="devolucion", uselist=False,
+                                foreign_keys="NotaCreditoProveedor.devolucion_id")
+    creado_por = relationship("User", foreign_keys=[creado_por_id])
+
+    @property
+    def creado_por_nombre(self):
+        u = self.creado_por
+        return (getattr(u, "email", None) or getattr(u, "username", None)) if u else None
+
+
+class DetalleDevolucionProveedor(Base):
+    __tablename__ = "detalles_devolucion_proveedor"
+
+    id = Column(Integer, primary_key=True, index=True)
+    devolucion_id = Column(Integer, ForeignKey("devoluciones_proveedor.id", ondelete="CASCADE"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id", ondelete="RESTRICT"), nullable=False)
+    detalle_compra_id = Column(Integer, ForeignKey("detalles_compra.id", ondelete="SET NULL"), nullable=True)
+    cantidad = Column(Numeric(12, 3), nullable=False)  # en unidad de compra
+    precio_unitario = Column(Numeric(12, 2), nullable=False)  # neto, copiado de la línea de compra
+    cantidad_inventario = Column(Numeric(12, 3), nullable=False)  # cantidad × factor de conversión
+
+    devolucion = relationship("DevolucionProveedor", back_populates="detalles")
+    producto = relationship("Producto")
+
+    @property
+    def producto_nombre(self):
+        return self.producto.nombre if self.producto else None
 
 
 # --------------------------------------------------

@@ -1,0 +1,10 @@
+{
+  "lecciones": [
+    {
+      "slug": "preventa-y-plan-de-produccion",
+      "titulo": "Pre-venta a clientes y plan de producción",
+      "descripcion": "Tomar pre-ventas con abono, hora de corte, plan de producción de la central y entrega con cobro del saldo.",
+      "archivo": "01-preventa-y-plan-de-produccion.html"
+    }
+  ]
+}

@@ -92,6 +92,8 @@ def _leer(db: Session, oc_id: int, tenant_id: int) -> schemas.OrdenCompraRead:
 def _producto_recepcion(p: models.Producto) -> schemas.ProductoRecepcion:
     return schemas.ProductoRecepcion(
         producto_id=p.id, nombre=p.nombre, sku=p.sku, unidad_compra=p.unidad_compra_descripcion,
+        factor_conversion=float(p.factor_conversion_compra or 1),
+        unidad_stock=p.unidad_medida.simbolo if p.unidad_medida else None,
     )
 
 
@@ -230,7 +232,10 @@ def pdf_orden_compra(oc_id: int, db: Session = Depends(get_db), current_user=Dep
     if oc.estado in (EOC.BORRADOR, EOC.ANULADA):
         raise HTTPException(status_code=400, detail="Emite la orden de compra para generar el PDF")
     tenant = db.query(models.Tenant).filter(models.Tenant.id == current_user.tenant_id).first()
-    contenido = generar_pdf_oc(oc, tenant)
+    config = db.query(models.ConfiguracionLanding).filter(
+        models.ConfiguracionLanding.tenant_id == current_user.tenant_id).first()
+    logo_url = (config.logo_url or config.etiqueta_logo_url) if config else None
+    contenido = generar_pdf_oc(oc, tenant, logo_url)
     return Response(
         content=contenido, media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{oc.codigo}.pdf"'},

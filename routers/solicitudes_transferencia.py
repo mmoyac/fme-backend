@@ -244,6 +244,16 @@ def actualizar_solicitud_transferencia(
                 return _respuesta(db, solicitud_id, current_user)
             if data.nota is not None:
                 s.nota = data.nota
+            # Admin puede corregir los productos/cantidades pedidas (el local origen no)
+            if es_admin and data.items is not None:
+                db.query(ItemSolicitudTransferencia).filter_by(solicitud_id=solicitud_id).delete()
+                for item in data.items:
+                    db.add(ItemSolicitudTransferencia(
+                        solicitud_id=s.solicitud_id,
+                        producto_id=item.producto_id,
+                        cantidad_solicitada=item.cantidad_solicitada,
+                        cantidad_aprobada=None
+                    ))
             db.commit()
             db.refresh(s)
             return _respuesta(db, solicitud_id, current_user)

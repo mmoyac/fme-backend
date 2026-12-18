@@ -26,9 +26,13 @@ CERO = Decimal("0")
 @dataclass
 class ResumenPago:
     estado: str
-    total: Decimal
+    total: Decimal  # deuda: total de la factura − NC registradas
     pagado: Decimal
     saldo: Decimal
+    # add-devolucion-nota-credito-proveedor
+    total_factura: Decimal = CERO
+    total_nc: Decimal = CERO
+    saldo_a_favor: Decimal = CERO  # pagado de más tras registrar una NC (solo informativo)
 
 
 def _dec(valor) -> Decimal:
@@ -45,11 +49,22 @@ def pagado_vigente(compra) -> Decimal:
     return sum((_dec(p.monto) for p in (compra.pagos or []) if not p.anulado), CERO)
 
 
-def total_deuda(compra) -> Decimal:
-    """Total adeudado: total_documento si existe, si no el monto de la compra."""
+def total_factura(compra) -> Decimal:
+    """Total de la factura: total_documento si existe, si no el monto de la compra."""
     if compra.total_documento is not None:
         return _dec(compra.total_documento)
     return _dec(compra.monto_total)
+
+
+def total_nc_registradas(compra) -> Decimal:
+    """Suma de las NC de proveedor REGISTRADA de la compra (add-devolucion-nota-credito-proveedor)."""
+    return sum((_dec(nc.monto_total) for nc in (getattr(compra, "notas_credito_proveedor", None) or [])
+                if nc.estado == "REGISTRADA"), CERO)
+
+
+def total_deuda(compra) -> Decimal:
+    """Total adeudado: total de la factura menos las NC registradas."""
+    return total_factura(compra) - total_nc_registradas(compra)
 
 
 def resumen_pago(compra, hoy: Optional[date] = None) -> ResumenPago:
@@ -58,12 +73,15 @@ def resumen_pago(compra, hoy: Optional[date] = None) -> ResumenPago:
     if not genera_deuda(codigo):
         return ResumenPago(NO_APLICA, CERO, CERO, CERO)
 
-    total = total_deuda(compra)
+    factura = total_factura(compra)
+    nc = total_nc_registradas(compra)
+    total = factura - nc
     pagado = pagado_vigente(compra)
     if compra.pago_historico:
-        return ResumenPago(PAGADA_HISTORICA, total, pagado, CERO)
+        return ResumenPago(PAGADA_HISTORICA, total, pagado, CERO, factura, nc, CERO)
 
     saldo = max(total - pagado, CERO)
+    a_favor = max(pagado - total, CERO)
     if saldo <= 0:
         estado = PAGADA
     elif compra.fecha_vencimiento and hoy > compra.fecha_vencimiento:
@@ -72,7 +90,7 @@ def resumen_pago(compra, hoy: Optional[date] = None) -> ResumenPago:
         estado = PARCIAL
     else:
         estado = PENDIENTE
-    return ResumenPago(estado, total, pagado, saldo)
+    return ResumenPago(estado, total, pagado, saldo, factura, nc, a_favor)
 
 
 def vencimiento_por_defecto(fecha_compra, plazo_pago_dias: Optional[int]) -> date:

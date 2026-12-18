@@ -1,0 +1,16 @@
+{
+  "lecciones": [
+    {
+      "slug": "compra-con-boleta-y-caja-chica",
+      "titulo": "Compra con boleta y caja chica",
+      "descripcion": "Registrar compras de urgencia pagadas con caja chica (precios con IVA), saldo, reposición y rendición.",
+      "archivo": "01-compra-con-boleta-y-caja-chica.html"
+    },
+    {
+      "slug": "devolucion-y-nota-credito",
+      "titulo": "Devoluciones y notas de crédito de proveedor",
+      "descripcion": "Rechazo al recibir, devolución después de recibir y registro de la nota de crédito del proveedor.",
+      "archivo": "02-devolucion-y-nota-credito.html"
+    }
+  ]
+}

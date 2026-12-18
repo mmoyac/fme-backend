@@ -37,8 +37,16 @@ def test_filas_compras_cabecera_y_detalle():
                            "Factura", "1234", "OC-000003", "RECIBIDA", 50000.0]
     assert cab[0][12:17] == ["Parcial", 20000.0, 39500.0, "Con diferencia", 1000.0]
     assert det == [[7, date(2026, 11, 30), "Molino Sur", "1234", "Harina", "HAR-01",
-                    "Saco 25 kg", 2.0, 25000.0, 50000]]
+                    "Saco 25 kg", 2.0, 25000.0, 50000, "No"]]
     assert len(det[0]) == len(ENCABEZADOS_DETALLE)
+    assert cab[0][-2:] == [None, "No"]
+
+
+def test_compra_con_boleta_de_caja_chica_se_rotula_con_iva():
+    cab, det = filas_compras([_compra(caja_chica_nombre="Caja chica Lampa", precios_con_iva=True,
+                                      orden_compra_codigo=None)])
+    assert cab[0][-2:] == ["Caja chica Lampa", "Sí"]
+    assert det[0][-1] == "Sí"
 
 
 def test_compra_sin_cuenta_por_pagar_no_muestra_pagado_ni_saldo():

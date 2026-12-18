@@ -19,6 +19,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
+
+from services.n8n_switch import bloqueado
 from sqlalchemy.orm import Session
 
 from database.models import Tenant, VerificacionEmail
@@ -78,6 +80,8 @@ def token_valido(token: str | None, tenant_id: int, email: str) -> bool:
 
 # ----------------------------------------------------------------------------- envío
 def _post(payload: dict) -> None:
+    if bloqueado("verificacion-email", payload):
+        return
     try:
         with httpx.Client(timeout=10) as c:
             r = c.post(N8N_WEBHOOK_VERIFICACION_EMAIL, json=payload)

@@ -13,6 +13,7 @@ from database.database import get_db
 from database.models import Pedido, ItemPedido, Producto, Inventario, Cliente, Local, TurnoCaja, OperacionCaja, User, TipoOperacionCaja, EstadoTurnoCaja, NotaCredito
 from routers.auth import get_current_active_user
 
+from services.preventa_clientes import es_venta, fecha_venta  # add-preventa-clientes-masas
 router = APIRouter()
 
 # Zona horaria de Chile
@@ -57,16 +58,16 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
 
     # --- Ventas del día (filtrado por tenant, excluye CANCELADO) ---
     ventas_hoy = db.query(func.sum(monto_neto())).join(Cliente).outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id).filter(
-        func.date(Pedido.fecha_pedido) == hoy,
+        func.date(fecha_venta()) == hoy,
         Cliente.tenant_id == current_user.tenant_id,
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True,
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta(),
     ).scalar() or 0
 
     # --- Ventas del mes (filtrado por tenant, excluye CANCELADO) ---
     ventas_mes = db.query(func.sum(monto_neto())).join(Cliente).outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id).filter(
-        func.date(Pedido.fecha_pedido) >= inicio_mes,
+        func.date(fecha_venta()) >= inicio_mes,
         Cliente.tenant_id == current_user.tenant_id,
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True,
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta(),
     ).scalar() or 0
     
     # --- Pedidos pendientes de pago (filtrado por tenant) ---
@@ -74,7 +75,7 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
     from sqlalchemy.orm import selectinload
     pedidos_sin_pagar = db.query(Pedido).join(Cliente).options(selectinload(Pedido.notas_credito)).filter(
         Pedido.es_pagado == False,
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True,
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta(),
         Cliente.tenant_id == current_user.tenant_id
     ).all()
     
@@ -116,7 +117,7 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
      .join(Pedido, Pedido.id == ItemPedido.pedido_id)\
      .join(Cliente, Cliente.id == Pedido.cliente_id)\
      .filter(
-         Pedido.estado_id != estado_cancelado.id if estado_cancelado else True,
+         Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta(),
          Producto.tenant_id == current_user.tenant_id
      ).group_by(Producto.id, Producto.nombre, Producto.sku)\
      .order_by(func.sum(ItemPedido.cantidad).desc())\
@@ -167,9 +168,9 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
     for i in range(7):
         fecha = hoy - timedelta(days=6-i)
         ventas_dia = db.query(func.sum(monto_neto())).join(Cliente).outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id).filter(
-            func.date(Pedido.fecha_pedido) == fecha,
+            func.date(fecha_venta()) == fecha,
             Cliente.tenant_id == current_user.tenant_id,
-            Pedido.estado_id != estado_cancelado.id if estado_cancelado else True,
+            Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta(),
         ).scalar() or 0
         
         ventas_por_dia.append({
@@ -228,7 +229,7 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
      .outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id)\
      .filter(
         Cliente.tenant_id == current_user.tenant_id,
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta()
     ).group_by('canal').all()
     
     pedidos_web = 0
@@ -257,7 +258,7 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
      .filter(
         Cliente.tenant_id == current_user.tenant_id,
         Local.codigo != 'WEB',
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta()
     ).group_by(Local.id, Local.nombre, Local.codigo)\
      .order_by(func.sum(monto_neto()).desc())\
      .all()
@@ -285,7 +286,7 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
      .outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id)\
      .filter(
         Cliente.tenant_id == current_user.tenant_id,
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True,
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta(),
         Pedido.usuario_id.isnot(None)
     ).group_by(User.id, User.nombre_completo, User.email)\
      .order_by(func.sum(monto_neto()).desc())\
@@ -315,7 +316,7 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db), current_user =
      .outerjoin(nc_sq, nc_sq.c.pedido_id == Pedido.id)\
      .filter(
         Cliente.tenant_id == current_user.tenant_id,
-        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True
+        Pedido.estado_id != estado_cancelado.id if estado_cancelado else True, es_venta()
     ).group_by(MedioPago.id, MedioPago.nombre, MedioPago.codigo)\
      .order_by(func.sum(monto_neto()).desc())\
      .all()
@@ -557,6 +558,7 @@ def kpis_clientes(dias: int = 30, db: Session = Depends(get_db), current_user = 
     validos = [Pedido.tenant_id == tenant_id]
     if cancelado:
         validos.append(Pedido.estado_id != cancelado)
+    validos.append(es_venta())  # add-preventa-clientes-masas
 
     nc_sq = db.query(
         NotaCredito.pedido_id,

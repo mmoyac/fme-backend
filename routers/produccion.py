@@ -104,7 +104,11 @@ def eliminar_orden(orden_id: int, db: Session = Depends(get_db), current_user = 
     
     if orden.estado == "FINALIZADA":
         raise HTTPException(status_code=400, detail="No se puede eliminar una orden finalizada")
-        
+
+    # Pre-ventas a clientes vinculadas vuelven a PREVENTA (add-preventa-clientes-masas)
+    from services import preventa_clientes as preventa_svc
+    preventa_svc.al_eliminar_orden(db, orden.id)
+
     db.delete(orden)
     db.commit()
     return {"message": "Orden eliminada"}
@@ -529,6 +533,10 @@ def finalizar_orden(orden_id: int, confirmacion: schemas_prod.ConfirmacionFinali
                     from routers.pedidos import descontar_inventario
                     db.flush()  # Asegurar items del pedido disponibles
                     descontar_inventario(pedido, local_despacho_id, db)
+
+    # Pre-ventas a clientes vinculadas a la OP → LISTO (add-preventa-clientes-masas)
+    from services import preventa_clientes as preventa_svc
+    preventa_svc.al_finalizar_orden(db, orden)
 
     db.commit()
 

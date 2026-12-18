@@ -793,8 +793,8 @@ def crear_pedido_frontend(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="No pudimos verificar tu dirección: confirma que está en la comuna elegida")
 
-    # El modelo Cliente no tiene columna 'comuna'; se preserva la comuna de despacho
-    # dentro de la dirección para no perder el dato. Con RETIRO no se toca la dirección del cliente.
+    # La comuna de despacho se guarda en cliente.comuna y también se mantiene al final de la
+    # dirección (como antes) para quien lea solo la dirección. Con RETIRO no se toca la dirección del cliente.
     direccion_completa = direccion_entrega or None
     if es_despacho and pedido_data.comuna:
         direccion_completa = f"{direccion_entrega}, {pedido_data.comuna}"
@@ -808,6 +808,7 @@ def crear_pedido_frontend(
             email=pedido_data.cliente_email,
             telefono=pedido_data.cliente_telefono,
             direccion=direccion_completa,
+            comuna=(pedido_data.comuna if es_despacho else None),
         )
         db.add(cliente)
         db.flush()  # Para obtener el ID sin hacer commit
@@ -818,6 +819,7 @@ def crear_pedido_frontend(
         cliente.telefono = pedido_data.cliente_telefono
         if es_despacho:
             cliente.direccion = direccion_completa
+            cliente.comuna = pedido_data.comuna or cliente.comuna
     
     # 3. Validar productos y calcular total (en el tenant correspondiente)
     items_a_crear = []
@@ -1558,11 +1560,14 @@ def listar_pedidos(
     modalidad_entrega: Optional[str] = None,
     entregado: Optional[bool] = None,
     pagado: Optional[bool] = None,
+    preventa: Optional[bool] = None,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_active_user)
 ):
     """
     Lista todos los pedidos del tenant con filtros opcionales.
+    - preventa: true = solo pre-ventas a clientes; por defecto se ocultan las pre-ventas aún no entregadas
+      (add-preventa-clientes-masas)
     - modalidad_entrega: RETIRO | DESPACHO; entregado: true/false (add-modalidad-entrega-pedido)
     - pagado: true/false (add-pasarelas-pago: pagados en línea sin confirmar = estado PENDIENTE + pagado)
     
@@ -1604,6 +1609,11 @@ def listar_pedidos(
 
     if tipo_pedido_id:
         query = query.filter(Pedido.tipo_pedido_id == tipo_pedido_id)
+    from services.preventa_clientes import es_venta
+    if preventa:
+        query = query.filter(Pedido.fecha_compromiso.isnot(None))
+    else:
+        query = query.filter(es_venta())
 
     if modalidad_entrega:
         query = query.filter(Pedido.modalidad_entrega == modalidad_entrega.strip().upper())

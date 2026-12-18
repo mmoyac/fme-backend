@@ -12,12 +12,15 @@ _TZ_CL = ZoneInfo("America/Santiago")
 
 ENCABEZADOS_COMPRAS = [
     "ID", "Fecha", "Proveedor", "RUT proveedor", "Local", "Tipo documento", "N° documento",
-    "OC de origen", "Estado", "Monto neto", "Total documento", "Vencimiento", "Estado de pago",
+    "OC de origen", "Estado", "Monto compra", "Total documento", "Vencimiento", "Estado de pago",
     "Pagado", "Saldo", "Conciliación con OC", "Diferencia factura vs OC", "Notas",
+    "Caja chica", "Precios con IVA",
 ]
+# El precio es neto salvo en compras con boleta de caja chica (columna "Precio con IVA"),
+# donde es el precio de la boleta con IVA y ese es su costo (add-compras-boleta-caja-chica).
 ENCABEZADOS_DETALLE = [
     "ID compra", "Fecha", "Proveedor", "N° documento", "Producto", "SKU", "Unidad de compra",
-    "Cantidad", "Precio unitario neto", "Subtotal neto",
+    "Cantidad", "Precio unitario", "Subtotal", "Precio con IVA",
 ]
 
 
@@ -56,6 +59,7 @@ def filas_compras(compras: Iterable) -> tuple[list, list]:
         tipo_doc = c.tipo_documento_rel.nombre if c.tipo_documento_rel else None
         estado_pago = c.estado_pago
         aplica_pago = estado_pago != "NO_APLICA"
+        con_iva = bool(getattr(c, "precios_con_iva", False))
         cabeceras.append([
             c.id, fecha, proveedor, c.proveedor.rut if c.proveedor else None,
             c.local.nombre if c.local else None, tipo_doc, c.numero_documento,
@@ -65,6 +69,7 @@ def filas_compras(compras: Iterable) -> tuple[list, list]:
             c.saldo if aplica_pago else None,
             ETIQUETAS_CONCILIACION.get(getattr(c, "estado_conciliacion", None)),
             getattr(c, "diferencia_oc", None), c.notas,
+            getattr(c, "caja_chica_nombre", None), "Sí" if con_iva else "No",
         ])
         for d in c.detalles:
             producto = d.producto
@@ -74,7 +79,7 @@ def filas_compras(compras: Iterable) -> tuple[list, list]:
                 producto.nombre if producto else f"Producto #{d.producto_id}",
                 producto.sku if producto else None,
                 (producto.unidad_compra_descripcion if producto else None) or None,
-                cantidad, precio, round(cantidad * precio),
+                cantidad, precio, round(cantidad * precio), "Sí" if con_iva else "No",
             ])
     return cabeceras, detalle
 
@@ -84,13 +89,13 @@ def generar_excel_compras(compras: Iterable) -> bytes:
     return generar_xlsx_hojas([
         Hoja(
             "Compras", ENCABEZADOS_COMPRAS, cabeceras,
-            anchos=[7, 11, 28, 13, 16, 16, 13, 12, 11, 13, 14, 12, 16, 12, 12, 17, 16, 30],
+            anchos=[7, 11, 28, 13, 16, 16, 13, 12, 11, 13, 14, 12, 16, 12, 12, 17, 16, 30, 18, 10],
             formatos={1: "DD-MM-YYYY", 9: FORMATO_CLP, 10: FORMATO_CLP, 11: "DD-MM-YYYY",
                       13: FORMATO_CLP, 14: FORMATO_CLP, 16: FORMATO_CLP},
         ),
         Hoja(
             "Detalle", ENCABEZADOS_DETALLE, detalle,
-            anchos=[10, 11, 28, 13, 32, 12, 18, 10, 16, 14],
+            anchos=[10, 11, 28, 13, 32, 12, 18, 10, 16, 14, 10],
             formatos={1: "DD-MM-YYYY", 7: FORMATO_CANTIDAD, 8: FORMATO_CLP, 9: FORMATO_CLP},
         ),
     ])

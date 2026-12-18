@@ -24,7 +24,56 @@ def _fecha(valor) -> str:
     return valor.strftime("%d-%m-%Y")
 
 
-def generar_pdf_oc(oc, tenant) -> bytes:
+def _leer_logo(logo_url, dominio):
+    """Bytes del logo: archivo del backend (/static/...), URL http(s) o, si es una ruta
+    relativa de la landing (p. ej. /logo.png), descargado desde el dominio del tenant."""
+    from pathlib import Path
+    import httpx
+
+    if logo_url.startswith(("http://", "https://")):
+        url = logo_url
+    else:
+        raiz = Path(__file__).resolve().parent.parent
+        ruta = (raiz / logo_url.lstrip("/")).resolve()
+        if raiz in ruta.parents and ruta.is_file():
+            return ruta.read_bytes()
+        if not dominio:
+            return None
+        url = f"https://{dominio}/{logo_url.lstrip('/')}"
+    resp = httpx.get(url, timeout=5, follow_redirects=True)
+    resp.raise_for_status()
+    return resp.content
+
+
+def _cargar_logo(logo_url, dominio, max_ancho, max_alto):
+    """Devuelve un Image de reportlab con el logo del tenant, o None si no se puede cargar.
+    SVG no está soportado por reportlab: en ese caso se omite el logo."""
+    if not logo_url or logo_url.lower().split("?")[0].endswith(".svg"):
+        return None
+    try:
+        from PIL import Image as PILImage
+        from reportlab.platypus import Image
+
+        datos = _leer_logo(logo_url, dominio)
+        if not datos:
+            return None
+        img = PILImage.open(BytesIO(datos))
+        img.load()
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA")
+        png = BytesIO()
+        img.save(png, format="PNG")
+        png.seek(0)
+        ancho, alto = img.size
+        escala = min(max_ancho / ancho, max_alto / alto)
+        logo = Image(png, width=ancho * escala, height=alto * escala)
+        logo.hAlign = "LEFT"
+        return logo
+    except Exception:
+        return None
+
+
+def generar_pdf_oc(oc, tenant, logo_url=None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
@@ -47,11 +96,13 @@ def generar_pdf_oc(oc, tenant) -> bytes:
     local = oc.local
     e = lambda s: escape(str(s)) if s else "-"  # noqa: E731
 
+    nombre_tenant = Paragraph(f"<b><font size=13>{e(tenant.nombre if tenant else '')}</font></b>", normal)
+    logo = _cargar_logo(logo_url, getattr(tenant, "dominio_principal", None), 5 * cm, 2.2 * cm)
     cabecera = Table([[
-        Paragraph(f"<b><font size=13>{e(tenant.nombre if tenant else '')}</font></b>", normal),
+        logo or nombre_tenant,
         Paragraph("ORDEN DE COMPRA", titulo),
     ], [
-        "", Paragraph(f"<b>N° {oc.codigo}</b><br/>Emitida: {_fecha(oc.emitida_at or oc.created_at)}", derecha),
+        nombre_tenant if logo else "", Paragraph(f"<b>N° {oc.codigo}</b><br/>Emitida: {_fecha(oc.emitida_at or oc.created_at)}", derecha),
     ]], colWidths=[9 * cm, 8.8 * cm])
     cabecera.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
 

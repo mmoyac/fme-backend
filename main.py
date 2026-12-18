@@ -18,8 +18,9 @@ from routers.auth import get_current_active_user
 from utils.modulos import require_modulo
 
 # Importar routers
-from routers import inventario, productos, locales, precios, pedidos, movimientos_inventario, clientes, dashboard, auth, admin_users, admin_utils, pagos_online, maestras, recetas, produccion, compras, cheques, puntos, caja, enrolamiento, gemini_vision, precios_proveedor, stock_cajas, alertas, tipos_pedido, despachos, configuracion, debug_menu, admin_configuracion_landing, tenants, etiquetas, paleta_colores, solicitudes_transferencia, locales_cliente, preventa, hojas_ruta, vehiculos, comisiones, canales_venta, cobranza, notas_credito, devoluciones, superadmin, oauth, notifications, ordenes_trabajo, cotizaciones, conteos_inventario, capacitacion, tarifas_delivery
+from routers import inventario, productos, locales, precios, pedidos, movimientos_inventario, clientes, dashboard, auth, admin_users, admin_utils, pagos_online, maestras, recetas, produccion, compras, cheques, puntos, caja, enrolamiento, gemini_vision, precios_proveedor, stock_cajas, alertas, tipos_pedido, despachos, configuracion, debug_menu, admin_configuracion_landing, tenants, etiquetas, paleta_colores, solicitudes_transferencia, locales_cliente, preventa, hojas_ruta, vehiculos, comisiones, canales_venta, cobranza, notas_credito, devoluciones, superadmin, oauth, notifications, ordenes_trabajo, cotizaciones, conteos_inventario, capacitacion, tarifas_delivery, preventa_clientes, plan_produccion
 from routers import ordenes_compra
+from routers import cajas_chicas
 
 
 app = FastAPI(
@@ -221,6 +222,7 @@ app.include_router(recetas.router, prefix="/api/recetas", tags=["Recetas"], depe
 app.include_router(produccion.router, prefix="/api", tags=["Producción"], dependencies=[Depends(require_modulo("produccion"))])
 app.include_router(compras.router, prefix="/api", tags=["Compras"], dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
 app.include_router(ordenes_compra.router, prefix="/api", dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
+app.include_router(cajas_chicas.router, prefix="/api", dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
 app.include_router(cheques.router, prefix="/api/cheques", tags=["Cheques"], dependencies=[Depends(require_modulo("cobranza")), Depends(get_current_active_user)])
 app.include_router(cobranza.router, prefix="/api/cobranza", tags=["Cobranza"], dependencies=[Depends(require_modulo("cobranza")), Depends(get_current_active_user)])
 app.include_router(notas_credito.router, prefix="/api/notas-credito", tags=["Notas de Crédito"], dependencies=[Depends(require_modulo("cobranza")), Depends(get_current_active_user)])
@@ -233,6 +235,8 @@ app.include_router(cotizaciones.router, prefix="/api/cotizaciones", tags=["Cotiz
 app.include_router(enrolamiento.router, prefix="/api/enrolamiento", tags=["Enrolamiento WMS"], dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
 app.include_router(preventa.router, prefix="/api/preventa", tags=["Pre-Venta Cajas"], dependencies=[Depends(require_modulo("preventa")), Depends(get_current_active_user)])
 app.include_router(preventa.router_pdf, prefix="/api/preventa", tags=["Pre-Venta Cajas PDF"], dependencies=[Depends(require_modulo("preventa"))])
+app.include_router(preventa_clientes.router, prefix="/api/preventa-clientes", tags=["Pre-venta a clientes"], dependencies=[Depends(require_modulo("preventa_clientes")), Depends(get_current_active_user)])
+app.include_router(plan_produccion.router, prefix="/api/plan-produccion", tags=["Plan de producción"], dependencies=[Depends(require_modulo("preventa_clientes")), Depends(get_current_active_user)])
 app.include_router(gemini_vision.router, tags=["Gemini Vision"], dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
 app.include_router(precios_proveedor.router, prefix="/api/precios-proveedor", tags=["Precios Proveedor"], dependencies=[Depends(require_modulo("compras")), Depends(get_current_active_user)])
 app.include_router(stock_cajas.router, prefix="/api/stock-cajas", tags=["Stock Cajas"], dependencies=[Depends(require_modulo("preventa")), Depends(get_current_active_user)])

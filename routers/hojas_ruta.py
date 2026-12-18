@@ -18,6 +18,7 @@ from database.models import (
 )
 from services.webhook_service import trigger_pedido_entregado
 from services.entrega_pedido import registrar_entrega
+from services import preventa_clientes as pc
 from routers.auth import get_current_active_user
 
 router = APIRouter(prefix="/api/hojas-ruta", tags=["Hojas de Ruta"])
@@ -116,6 +117,7 @@ def _build_pedido_summary(pedido: Pedido, db: Session) -> dict:
         "items_count": len(pedido.items) if pedido.items else 0,
         "local_nombre": local_nombre,
         "local_direccion": local_direccion,
+        **_datos_preventa(pedido),
     }
 
 
@@ -259,6 +261,29 @@ def _filtro_despachable():
     return or_(Pedido.modalidad_entrega == "DESPACHO", Pedido.costo_delivery > 0)
 
 
+def _filtro_estado_despachable(db: Session):
+    """CONFIRMADO, o pre-venta a cliente LISTA (add-preventa-clientes-masas): ya producida, espera camión."""
+    ids = {e.codigo: e.id for e in db.query(EstadoPedido).filter(EstadoPedido.codigo.in_(("CONFIRMADO", "LISTO")))}
+    return or_(
+        Pedido.estado_id == ids.get("CONFIRMADO", -1),
+        and_(Pedido.estado_id == ids.get("LISTO", -1), Pedido.fecha_compromiso.isnot(None)),
+    )
+
+
+def _datos_preventa(p: Pedido) -> dict:
+    """Campos extra para pre-ventas: fecha comprometida, dirección de despacho del pedido y lo que cobra el chofer."""
+    if not pc.es_preventa(p):
+        return {"es_preventa": False}
+    return {
+        "es_preventa": True,
+        "fecha_compromiso": p.fecha_compromiso.isoformat(),
+        "direccion": p.nota_entrega or (p.cliente.direccion if p.cliente else None),
+        "comuna": p.comuna_entrega,
+        "por_cobrar": float(pc.por_cobrar(p)),
+        "a_credito": pc.es_credito(p.medio_pago),
+    }
+
+
 def _pendientes_despacho(db: Session, current_user, todos_locales: bool = False) -> list:
     """Pedidos CONFIRMADOS despachables y solicitudes con delivery, sin hoja de ruta asignada."""
     # IDs ya asignados a alguna hoja de ruta
@@ -274,7 +299,7 @@ def _pendientes_despacho(db: Session, current_user, todos_locales: bool = False)
         .join(Cliente)
         .filter(
             Cliente.tenant_id == current_user.tenant_id,
-            Pedido.estado_id == estado_confirmado.id,
+            _filtro_estado_despachable(db),
             ~Pedido.id.in_(asignados_ids) if asignados_ids else True,
             _filtro_despachable(),
         )
@@ -324,6 +349,7 @@ def _pendientes_despacho(db: Session, current_user, todos_locales: bool = False)
             "local_nombre": local_nombre,
             "local_direccion": local_direccion,
             "comuna": p.comuna_entrega,
+            **_datos_preventa(p),
         })
 
     # Solicitudes FINALIZADO con requiere_delivery=True no asignadas a ninguna hoja
@@ -442,13 +468,13 @@ def crear_hoja_ruta(
             .filter(
                 Pedido.id.in_(data.pedido_ids),
                 Cliente.tenant_id == current_user.tenant_id,
-                Pedido.estado_id == estado_confirmado.id,
+                _filtro_estado_despachable(db),
             )
             .options(joinedload(Pedido.items).joinedload(ItemPedido.producto))
             .all()
         )
         if len(pedidos) != len(data.pedido_ids):
-            raise HTTPException(status_code=400, detail="Uno o más pedidos no son válidos o no están confirmados")
+            raise HTTPException(status_code=400, detail="Uno o más pedidos no son válidos o no están confirmados (o la pre-venta no está lista)")
 
         ya_asignados = db.query(HojaRutaItem).filter(
             HojaRutaItem.pedido_id.in_(data.pedido_ids)
@@ -735,6 +761,11 @@ def marcar_en_ruta(
     if hoja.estado != EstadoHojaRuta.PENDIENTE:
         raise HTTPException(status_code=400, detail="La hoja de ruta ya salió o está completada")
 
+    # Pre-ventas: al salir se descuenta el stock de la central (y el crédito si corresponde).
+    for hi in hoja.items:
+        if hi.pedido and not hi.entregado:
+            pc.salida_despacho(db, hi.pedido)
+
     hoja.estado = EstadoHojaRuta.EN_RUTA
     hoja.fecha_salida = datetime.now()
 
@@ -787,6 +818,7 @@ def marcar_entregado(
     estado_entregado = db.query(EstadoPedido).filter(EstadoPedido.codigo == "ENTREGADO").first()
     pedido = db.query(Pedido).filter(Pedido.id == hi.pedido_id).first()
     if estado_entregado and pedido:
+        pc.salida_despacho(db, pedido)  # por si la hoja pasó a EN_RUTA sin usar "salir"
         pedido.estado_id = estado_entregado.id
         # Trazabilidad de la entrega en el pedido (add-modalidad-entrega-pedido)
         registrar_entrega(db, pedido, current_user.id, cambiar_estado=False,
@@ -935,13 +967,15 @@ def eliminar_hoja_ruta(
     if hoja.estado == EstadoHojaRuta.EN_RUTA:
         raise HTTPException(status_code=400, detail="No se puede eliminar una hoja de ruta EN_RUTA")
 
-    # Antes de eliminar, devolver los pedidos a estado CONFIRMADO
+    # Antes de eliminar, devolver los pedidos a estado CONFIRMADO (las pre-ventas, a LISTO)
     estado_confirmado = db.query(EstadoPedido).filter(EstadoPedido.codigo == "CONFIRMADO").first()
+    estado_listo = db.query(EstadoPedido).filter(EstadoPedido.codigo == "LISTO").first()
     if estado_confirmado:
         for item in hoja.items:
             pedido = item.pedido
             if pedido:
-                pedido.estado_id = estado_confirmado.id
+                pedido.estado_id = (estado_listo.id if pc.es_preventa(pedido) and estado_listo
+                                    else estado_confirmado.id)
     
     db.delete(hoja)
     db.commit()

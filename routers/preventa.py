@@ -419,6 +419,7 @@ def listar_preventas(
         .filter(
             PedidoModel.tenant_id == current_user.tenant_id,
             PedidoModel.estado_id == estado_preventa.id,
+            PedidoModel.fecha_compromiso.is_(None),  # excluye pre-ventas a clientes (add-preventa-clientes-masas)
             PedidoModel.fecha_pedido >= start,
             PedidoModel.fecha_pedido <= end,
         )
@@ -792,6 +793,7 @@ def generar_pdf_frigorifico(
         .filter(
             PedidoModel.tenant_id == current_user.tenant_id,
             PedidoModel.estado_id == estado_preventa.id,
+            PedidoModel.fecha_compromiso.is_(None),  # excluye pre-ventas a clientes (add-preventa-clientes-masas)
             PedidoModel.fecha_pedido >= start,
             PedidoModel.fecha_pedido <= end,
             ItemPedidoModel.proveedor_id.isnot(None),
@@ -909,6 +911,7 @@ def generar_pdf_proveedor(
         .filter(
             PedidoModel.tenant_id == current_user.tenant_id,
             PedidoModel.estado_id == estado_preventa.id,
+            PedidoModel.fecha_compromiso.is_(None),  # excluye pre-ventas a clientes (add-preventa-clientes-masas)
             PedidoModel.fecha_pedido >= start,
             PedidoModel.fecha_pedido <= end,
             ItemPedidoModel.proveedor_id.isnot(None),
@@ -1147,6 +1150,7 @@ def escanear_caja(
         .filter(
             PedidoModel.tenant_id == current_user.tenant_id,
             PedidoModel.estado_id == estado_preventa.id,
+            PedidoModel.fecha_compromiso.is_(None),  # excluye pre-ventas a clientes (add-preventa-clientes-masas)
             ItemPedidoModel.producto_id == lote.producto_id,
             ItemPedidoModel.proveedor_id == proveedor.id,
         )

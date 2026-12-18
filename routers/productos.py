@@ -244,6 +244,10 @@ def listar_productos(
         .all()
     )
     
+    # Cantidad comprometida en pre-ventas a clientes abiertas (una sola consulta agrupada)
+    from services.preventa_clientes import cantidad_pendiente_por_producto
+    pendiente_preventa = cantidad_pendiente_por_producto(db, current_user.tenant_id)
+
     # Preparar lista de respuesta con información de categoría
     result = []
     for p in productos:
@@ -275,6 +279,7 @@ def listar_productos(
             'precio_incluye_iva': p.precio_incluye_iva,
             'descuento_contado': p.descuento_contado,
             'stock_actual': total_stock,
+            'cantidad_preventa': pendiente_preventa.get(p.id, 0),
             # Información de categoría
             'categoria_nombre': p.categoria.nombre if p.categoria else None,
             'categoria_puntos_fidelidad': p.categoria.puntos_fidelidad if p.categoria else None,

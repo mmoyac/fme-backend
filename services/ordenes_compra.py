@@ -192,6 +192,34 @@ def validar_linea_conteo(nombre: str, recibida: float, rechazada: float, motivo_
         raise HTTPException(status_code=400, detail=f"{nombre}: indica el motivo del rechazo")
 
 
+def _nc_pendiente_por_rechazo(db: Session, oc, recepcion, compra, lineas_oc, user) -> None:
+    """Si se rechazaron unidades de líneas de la OC, deja una NC PENDIENTE en la compra por el
+    valor rechazado con IVA (add-devolucion-nota-credito-proveedor, D4). Los productos fuera de
+    la OC no tienen precio pactado y no generan NC."""
+    rechazadas = [d for d in recepcion.detalles
+                  if d.detalle_oc_id and float(d.cantidad_rechazada or 0) > _TOL]
+    if not rechazadas:
+        return
+    neto = sum((Decimal(str(d.cantidad_rechazada)) * Decimal(str(lineas_oc[d.detalle_oc_id].precio_unitario))
+                for d in rechazadas), Decimal("0"))
+    motivos = []
+    for d in rechazadas:
+        nombre = d.producto.nombre if d.producto else f"Producto #{d.producto_id}"
+        motivos.append(f"{nombre}: {float(d.cantidad_rechazada):g} rechazado(s)"
+                       + (f" — {d.motivo_rechazo}" if d.motivo_rechazo else ""))
+    db.add(models.NotaCreditoProveedor(
+        tenant_id=oc.tenant_id,
+        compra_id=compra.id,
+        proveedor_id=oc.proveedor_id,
+        recepcion_oc_id=recepcion.id,
+        origen=models.OrigenNCProveedor.RECHAZO_RECEPCION,
+        estado=models.EstadoNCProveedor.PENDIENTE,
+        monto_esperado=con_iva(neto),
+        motivo=f"Rechazo en la recepción de {oc.codigo}. " + "; ".join(motivos),
+        creado_por_id=getattr(user, "id", None),
+    ))
+
+
 def confirmar_recepcion(db: Session, oc: models.OrdenCompra, recepcion: models.RecepcionOC, user) -> Optional[models.Compra]:
     """Crea la compra RECIBIDA con lo aceptado, ingresa el stock y actualiza la OC. Sin commit."""
     lineas_oc = {d.id: d for d in oc.detalles}
@@ -229,7 +257,8 @@ def confirmar_recepcion(db: Session, oc: models.OrdenCompra, recepcion: models.R
             # Provisorio hasta que el admin registre la factura real (conciliación)
             compra.total_documento = total_esperado(compra)
         cxp.aplicar_defectos(compra, codigo_doc, oc.proveedor.plazo_pago_dias if oc.proveedor else None)
-        ingresar_compra(db, compra)
+        ingresar_compra(db, compra, user=user)
+        _nc_pendiente_por_rechazo(db, oc, recepcion, compra, lineas_oc, user)
 
     recepcion.estado = ERC.CONFIRMADA
     recepcion.confirmada_at = ahora()
@@ -249,15 +278,60 @@ CON_DIFERENCIA = "CON_DIFERENCIA"
 CONCILIADA = "CONCILIADA"
 
 
+def con_iva(neto) -> Decimal:
+    """Neto × 1,19 redondeado a pesos (mitad al par), igual en la conciliación y en las NC."""
+    return (Decimal(str(neto or 0)) * IVA).quantize(Decimal("1"))
+
+
+def neto_devolucion(devolucion) -> Decimal:
+    return sum((Decimal(str(d.cantidad)) * Decimal(str(d.precio_unitario)) for d in devolucion.detalles),
+               Decimal("0"))
+
+
 def total_esperado(compra) -> Decimal:
-    """Valor de lo aceptado a precio de la OC, con IVA (los precios de compra son netos)."""
-    return (Decimal(str(compra.monto_total or 0)) * IVA).quantize(Decimal("1"))
+    """Valor de lo aceptado a precio de la OC, con IVA (los precios de compra son netos),
+    menos lo devuelto al proveedor después de recibir. Cada devolución se descuenta con el
+    mismo redondeo que su NC esperada, para que factura − NC cuadre al peso."""
+    devuelto = sum((con_iva(neto_devolucion(dv)) for dv in (getattr(compra, "devoluciones_proveedor", None) or [])
+                    if dv.estado == "REGISTRADA"), Decimal("0"))
+    return con_iva(compra.monto_total) - devuelto
 
 
 def diferencia_oc(compra) -> Optional[float]:
+    """Total de la factura − NC registradas − esperado según la OC (add-devolucion-nota-credito-proveedor)."""
     if not compra.orden_compra_id or compra.factura_registrada_at is None or compra.total_documento is None:
         return None
-    return float(Decimal(str(compra.total_documento)) - total_esperado(compra))
+    return float(Decimal(str(compra.total_documento)) - cxp.total_nc_registradas(compra) - total_esperado(compra))
+
+
+def nota_conciliacion_automatica(compra) -> str:
+    numeros = [nc.numero_documento for nc in (getattr(compra, "notas_credito_proveedor", None) or [])
+               if nc.estado == models.EstadoNCProveedor.REGISTRADA and nc.numero_documento]
+    if numeros:
+        return "Cuadra con la OC y NC n.º " + ", ".join(numeros)
+    return "Cuadra con la orden de compra"
+
+
+def reconciliar_por_nc(compra, user) -> None:
+    """Tras registrar o anular una NC, o registrar o anular una devolución: concilia sola si la diferencia queda en 0 y la compra no
+    estaba conciliada; deshace solo una conciliación automática si deja de cuadrar. Una
+    conciliación hecha a mano (con observación del admin) no se toca. Sin commit."""
+    dif = diferencia_oc(compra)
+    if dif is None:
+        return
+    automatica = (compra.conciliacion_nota or "").startswith("Cuadra con la")
+    if dif == 0 and not compra.conciliada:
+        compra.conciliada = True
+        compra.conciliacion_nota = nota_conciliacion_automatica(compra)
+        compra.conciliada_por_id = getattr(user, "id", None)
+        compra.conciliada_at = ahora()
+    elif dif == 0 and compra.conciliada and automatica:
+        compra.conciliacion_nota = nota_conciliacion_automatica(compra)
+    elif dif != 0 and compra.conciliada and automatica:
+        compra.conciliada = False
+        compra.conciliacion_nota = None
+        compra.conciliada_por_id = None
+        compra.conciliada_at = None
 
 
 def estado_conciliacion(compra) -> Optional[str]:

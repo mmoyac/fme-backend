@@ -5,6 +5,8 @@ Fire-and-forget: no bloquea la respuesta al cliente si el webhook falla.
 import logging
 import threading
 import httpx
+
+from services.n8n_switch import bloqueado
 from sqlalchemy.orm import Session
 
 from database.models import Pedido, Cotizacion
@@ -56,6 +58,8 @@ def _build_pedido_payload(pedido: Pedido, db: Session) -> dict:
 
 
 def _post_webhook(url: str, payload: dict) -> None:
+    if bloqueado(url.rsplit("/", 1)[-1], payload):
+        return
     try:
         with httpx.Client(timeout=10) as client:
             client.post(url, json=payload)

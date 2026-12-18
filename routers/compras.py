@@ -18,7 +18,10 @@ from services.ingreso_compra import ingresar_compra
 from services import ordenes_compra as oc_svc
 from schemas import ordenes_compra as oc_schemas
 from utils.permisos import ROLES_ADMIN, verificar_rol
-from utils.alcance_local import es_admin
+from utils.alcance_local import es_admin, exigir_local
+from services import caja_chica as caja_chica_svc
+from services import notas_credito_proveedor as nc_svc
+from services import devoluciones_proveedor as dev_svc
 
 router = APIRouter(
     prefix="/compras",
@@ -114,6 +117,12 @@ def _opciones_compra():
         selectinload(models.Compra.pagos).joinedload(models.PagoCompra.medio_pago),
         selectinload(models.Compra.detalles),
         joinedload(models.Compra.orden_compra),
+        joinedload(models.Compra.caja_chica),
+        # add-devolucion-nota-credito-proveedor
+        selectinload(models.Compra.notas_credito_proveedor).joinedload(models.NotaCreditoProveedor.proveedor),
+        selectinload(models.Compra.devoluciones_proveedor).selectinload(models.DevolucionProveedor.detalles)
+            .joinedload(models.DetalleDevolucionProveedor.producto),
+        selectinload(models.Compra.devoluciones_proveedor).joinedload(models.DevolucionProveedor.creado_por),
     )
 
 
@@ -139,6 +148,23 @@ def _plazo_proveedor(db: Session, proveedor_id: int) -> Optional[int]:
 
 def _fmt_monto(valor) -> str:
     return f"${int(round(float(valor))):,}".replace(",", ".")
+
+
+def _validar_total_factura(compra: models.Compra, nuevo_total: Decimal) -> None:
+    """El total de la factura no puede quedar bajo sus NC registradas, y la deuda neta
+    (factura − NC) no puede quedar bajo lo ya pagado (add-devolucion-nota-credito-proveedor)."""
+    nc = cxp.total_nc_registradas(compra)
+    if nuevo_total < nc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El total ({_fmt_monto(nuevo_total)}) no puede ser menor que las notas de crédito registradas ({_fmt_monto(nc)})."
+        )
+    pagado = cxp.pagado_vigente(compra)
+    if nuevo_total - nc < pagado:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El total menos las notas de crédito ({_fmt_monto(nuevo_total - nc)}) no puede ser menor que lo ya pagado ({_fmt_monto(pagado)})."
+        )
 
 
 @router.get("/", response_model=List[schemas.CompraRead])
@@ -190,10 +216,12 @@ def get_compras_por_pagar(
     proveedor_id: Optional[int] = None,
     estado: Optional[str] = None,
     incluir_pagadas: bool = False,
+    con_nc_pendiente: bool = False,
     db: Session = Depends(get_db),
     current_user = Depends(get_current_active_user),
 ):
-    """Facturas de compra con su saldo, ordenadas por vencimiento, y totales."""
+    """Facturas de compra con su saldo, ordenadas por vencimiento, y totales.
+    `con_nc_pendiente`: solo las que esperan una NC del proveedor (incluye pagadas)."""
     q = db.query(models.Compra).join(models.Local).join(
         models.TipoDocumento, models.TipoDocumento.id == models.Compra.tipo_documento_id
     ).options(*_opciones_compra()).filter(
@@ -209,10 +237,12 @@ def get_compras_por_pagar(
     adeudado = vencido = por_vencer = Decimal("0")
     for compra in q.all():
         r = cxp.resumen_pago(compra, hoy)
+        if con_nc_pendiente and not compra.nc_pendientes:
+            continue
         if estado:
             if r.estado != estado:
                 continue
-        elif r.estado in (cxp.PAGADA, cxp.PAGADA_HISTORICA) and not incluir_pagadas:
+        elif r.estado in (cxp.PAGADA, cxp.PAGADA_HISTORICA) and not (incluir_pagadas or con_nc_pendiente):
             continue
         adeudado += r.saldo
         if r.estado == cxp.VENCIDA:
@@ -231,12 +261,17 @@ def get_compras_por_pagar(
             dias_para_vencer=(compra.fecha_vencimiento - hoy).days if compra.fecha_vencimiento else None,
             estado=compra.estado,
             estado_pago=r.estado,
-            total_documento=float(r.total),
+            total_documento=float(r.total_factura),
             monto_pagado=float(r.pagado),
             saldo=float(r.saldo),
             orden_compra_codigo=compra.orden_compra_codigo,
             estado_conciliacion=compra.estado_conciliacion,
             diferencia_oc=compra.diferencia_oc,
+            total_nc=float(r.total_nc),
+            deuda=float(r.total),
+            saldo_a_favor=float(r.saldo_a_favor),
+            nc_pendientes=compra.nc_pendientes,
+            monto_nc_pendiente=compra.monto_nc_pendiente,
         ))
 
     items.sort(key=lambda i: (i.fecha_vencimiento or date.max, i.id))
@@ -268,7 +303,8 @@ def exportar_compras_por_pagar_excel(
     from utils.excel import generar_xlsx, FORMATO_CLP
 
     datos = get_compras_por_pagar(
-        proveedor_id=None, estado=None, incluir_pagadas=True, db=db, current_user=current_user,
+        proveedor_id=None, estado=None, incluir_pagadas=True, con_nc_pendiente=False,
+        db=db, current_user=current_user,
     )
     items = datos.items
     if body.ids:
@@ -291,17 +327,20 @@ def exportar_compras_por_pagar_excel(
         i.id, i.proveedor_nombre, locales.get(i.local_id),
         "Nota de débito" if i.tipo_documento_codigo == "ND" else "Factura",
         i.numero_documento, _solo_fecha(i.fecha_compra), i.fecha_vencimiento, i.dias_para_vencer,
-        i.total_documento, i.monto_pagado, i.saldo,
+        i.total_documento, i.total_nc, i.deuda, i.monto_pagado, i.saldo,
         etiqueta_estado.get(i.estado_pago, i.estado_pago),
+        i.monto_nc_pendiente if i.nc_pendientes else None, i.saldo_a_favor or None,
     ] for i in items]
 
     contenido = generar_xlsx(
         "Compras por pagar",
         ["ID compra", "Proveedor", "Local", "Tipo documento", "N° documento", "Fecha compra",
-         "Vencimiento", "Días para vencer", "Total", "Pagado", "Saldo", "Estado pago"],
+         "Vencimiento", "Días para vencer", "Total factura", "Notas de crédito", "Deuda", "Pagado",
+         "Saldo", "Estado pago", "NC pendiente (esperado)", "Saldo a favor"],
         filas,
-        anchos=[10, 30, 18, 15, 14, 13, 13, 10, 13, 13, 13, 18],
-        formatos={5: "dd-mm-yyyy", 6: "dd-mm-yyyy", 8: FORMATO_CLP, 9: FORMATO_CLP, 10: FORMATO_CLP},
+        anchos=[10, 30, 18, 15, 14, 13, 13, 10, 13, 13, 13, 13, 13, 18, 16, 13],
+        formatos={5: "dd-mm-yyyy", 6: "dd-mm-yyyy", 8: FORMATO_CLP, 9: FORMATO_CLP, 10: FORMATO_CLP,
+                  11: FORMATO_CLP, 12: FORMATO_CLP, 14: FORMATO_CLP, 15: FORMATO_CLP},
     )
     nombre = f"compras_por_pagar_{date.today().isoformat()}.xlsx"
     return Response(
@@ -309,6 +348,138 @@ def exportar_compras_por_pagar_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
     )
+
+
+# -----------------------------------------------------------------------------
+# Notas de crédito y devoluciones a proveedor (add-devolucion-nota-credito-proveedor)
+# -----------------------------------------------------------------------------
+
+def _nc_del_tenant(db: Session, nc_id: int, current_user) -> models.NotaCreditoProveedor:
+    verificar_rol(current_user, ROLES_ADMIN)
+    nc = db.query(models.NotaCreditoProveedor).filter(
+        models.NotaCreditoProveedor.id == nc_id,
+        models.NotaCreditoProveedor.tenant_id == current_user.tenant_id,
+    ).with_for_update().first()
+    if not nc:
+        raise HTTPException(status_code=404, detail="Nota de crédito no encontrada")
+    return nc
+
+
+@router.get("/notas-credito", response_model=List[schemas.NotaCreditoProveedorRead])
+def listar_notas_credito_proveedor(
+    estado: Optional[str] = None,
+    proveedor_id: Optional[int] = None,
+    desde: Optional[date] = None,
+    hasta: Optional[date] = None,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """NC de proveedor del tenant, filtrables por estado, proveedor y fecha de creación."""
+    verificar_rol(current_user, ROLES_ADMIN)
+    q = db.query(models.NotaCreditoProveedor).options(
+        joinedload(models.NotaCreditoProveedor.proveedor),
+        joinedload(models.NotaCreditoProveedor.compra),
+    ).filter(models.NotaCreditoProveedor.tenant_id == current_user.tenant_id)
+    if estado:
+        q = q.filter(models.NotaCreditoProveedor.estado == estado)
+    if proveedor_id:
+        q = q.filter(models.NotaCreditoProveedor.proveedor_id == proveedor_id)
+    if desde:
+        q = q.filter(models.NotaCreditoProveedor.created_at >= datetime.combine(desde, datetime.min.time()))
+    if hasta:
+        q = q.filter(models.NotaCreditoProveedor.created_at < datetime.combine(hasta + timedelta(days=1), datetime.min.time()))
+    return q.order_by(models.NotaCreditoProveedor.created_at.desc(), models.NotaCreditoProveedor.id.desc()).all()
+
+
+@router.post("/notas-credito/{nc_id}/registrar", response_model=schemas.CompraRead)
+def registrar_nota_credito_pendiente(
+    nc_id: int,
+    datos: schemas.NotaCreditoProveedorRegistrar,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Completa una NC pendiente con número, fecha y monto real del documento del proveedor."""
+    nc = _nc_del_tenant(db, nc_id, current_user)
+    with _errores_bd_a_400(db, "registrar la nota de crédito"):
+        nc_svc.registrar_pendiente(db, nc, datos.numero_documento, datos.fecha_emision, datos.monto_total, current_user)
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, nc.compra_id, current_user.tenant_id)
+
+
+@router.post("/notas-credito/{nc_id}/descartar", response_model=schemas.CompraRead)
+def descartar_nota_credito(
+    nc_id: int,
+    body: schemas.MotivoNC,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Descarta una NC pendiente o anula una registrada, con motivo."""
+    nc = _nc_del_tenant(db, nc_id, current_user)
+    compra_id = nc.compra_id
+    nc_svc.descartar(db, nc, body.motivo, current_user)
+    with _errores_bd_a_400(db, "descartar la nota de crédito"):
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.post("/{compra_id}/notas-credito", response_model=schemas.CompraRead, status_code=status.HTTP_201_CREATED)
+def crear_nota_credito_proveedor(
+    compra_id: int,
+    datos: schemas.NotaCreditoProveedorCreate,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Registra una NC del proveedor sobre la factura de la compra (queda REGISTRADA)."""
+    verificar_rol(current_user, ROLES_ADMIN)
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    with _errores_bd_a_400(db, "registrar la nota de crédito"):
+        nc_svc.crear_registrada(db, compra, datos.numero_documento, datos.fecha_emision,
+                                datos.monto_total, datos.motivo, current_user)
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.post("/{compra_id}/devoluciones", response_model=schemas.CompraRead, status_code=status.HTTP_201_CREATED)
+def crear_devolucion_proveedor(
+    compra_id: int,
+    datos: schemas.DevolucionProveedorCreate,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Devuelve al proveedor mercadería de una compra recibida: sale del stock del local y,
+    si la compra tiene factura, deja una NC pendiente."""
+    verificar_rol(current_user, ROLES_ADMIN)
+    compra = _compra_del_tenant(db, compra_id, current_user.tenant_id)
+    with _errores_bd_a_400(db, "registrar la devolución"):
+        dev_svc.registrar(db, compra, [(l.producto_id, l.cantidad) for l in datos.lineas], datos.motivo, current_user)
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, compra_id, current_user.tenant_id)
+
+
+@router.post("/devoluciones/{devolucion_id}/anular", response_model=schemas.CompraRead)
+def anular_devolucion_proveedor(
+    devolucion_id: int,
+    body: schemas.MotivoNC,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """Anula una devolución: la mercadería vuelve al stock y su NC pendiente se descarta."""
+    verificar_rol(current_user, ROLES_ADMIN)
+    dv = db.query(models.DevolucionProveedor).filter(
+        models.DevolucionProveedor.id == devolucion_id,
+        models.DevolucionProveedor.tenant_id == current_user.tenant_id,
+    ).with_for_update().first()
+    if not dv:
+        raise HTTPException(status_code=404, detail="Devolución no encontrada")
+    with _errores_bd_a_400(db, "anular la devolución"):
+        dev_svc.anular(db, dv, body.motivo, current_user)
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, dv.compra_id, current_user.tenant_id)
 
 
 @router.post("/{compra_id}/pagos", response_model=schemas.CompraRead, status_code=status.HTTP_201_CREATED)
@@ -401,12 +572,7 @@ def actualizar_cuenta_por_pagar(
     cambios = datos.model_dump(exclude_unset=True)
     if cambios.get("total_documento") is not None:
         nuevo_total = Decimal(str(cambios["total_documento"]))
-        pagado = cxp.pagado_vigente(compra)
-        if nuevo_total < pagado:
-            raise HTTPException(
-                status_code=400,
-                detail=f"El total ({_fmt_monto(nuevo_total)}) no puede ser menor que lo ya pagado ({_fmt_monto(pagado)})."
-            )
+        _validar_total_factura(compra, nuevo_total)
         compra.total_documento = nuevo_total
     if cambios.get("fecha_vencimiento") is not None:
         compra.fecha_vencimiento = cambios["fecha_vencimiento"]
@@ -461,19 +627,14 @@ def registrar_factura_compra(
     if not cxp.genera_deuda(codigo):
         raise HTTPException(status_code=400, detail="Indica una factura o nota de débito")
     nuevo_total = Decimal(str(datos.total_documento))
-    pagado = cxp.pagado_vigente(compra)
-    if nuevo_total < pagado:
-        raise HTTPException(
-            status_code=400,
-            detail=f"El total ({_fmt_monto(nuevo_total)}) no puede ser menor que lo ya pagado ({_fmt_monto(pagado)})."
-        )
+    _validar_total_factura(compra, nuevo_total)
     compra.numero_documento = datos.numero_documento.strip()
     compra.total_documento = nuevo_total
     compra.factura_registrada_at = datetime.now(timezone.utc)
     cxp.aplicar_defectos(compra, codigo, _plazo_proveedor(db, compra.proveedor_id))
-    if nuevo_total == oc_svc.total_esperado(compra):
+    if oc_svc.diferencia_oc(compra) == 0:
         compra.conciliada = True
-        compra.conciliacion_nota = "Cuadra con la orden de compra"
+        compra.conciliacion_nota = oc_svc.nota_conciliacion_automatica(compra)
         compra.conciliada_por_id = current_user.id
         compra.conciliada_at = datetime.now(timezone.utc)
     else:
@@ -564,6 +725,79 @@ def create_compra(compra: schemas.CompraCreate, db: Session = Depends(get_db), c
         db.commit()
     return _compra_del_tenant(db, nueva_compra.id, current_user.tenant_id)
 
+@router.post("/boleta", response_model=schemas.CompraRead, status_code=status.HTTP_201_CREATED)
+def create_compra_boleta(
+    compra: schemas.CompraBoletaCreate,
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_active_user),
+):
+    """
+    Compra con boleta pagada con la caja chica del local (add-compras-boleta-caja-chica, D2).
+
+    En un solo paso: crea la compra RECIBIDA con tipo de documento boleta, suma al stock del
+    local y la descuenta de la caja chica activa del local. Los precios son los de la boleta,
+    CON IVA, y ese monto es el costo (entra así al costo promedio). Acepta productos de
+    inventario sin orden de compra (excepción a D5). No actualiza el `precio_compra` de
+    referencia del producto ni genera cuenta por pagar. Cualquier usuario del módulo puede
+    registrarla en su local; corregirla es solo para administradores.
+    """
+    exigir_local(current_user, compra.local_id)
+    local = db.query(models.Local).filter(
+        models.Local.id == compra.local_id,
+        models.Local.tenant_id == current_user.tenant_id
+    ).first()
+    if not local:
+        raise HTTPException(status_code=404, detail="Local no encontrado o no pertenece a tu organización")
+    if not db.query(models.Proveedor).filter(
+        models.Proveedor.id == compra.proveedor_id,
+        models.Proveedor.tenant_id == current_user.tenant_id
+    ).first():
+        raise HTTPException(status_code=404, detail="Proveedor no encontrado")
+    caja = caja_chica_svc.caja_activa_del_local(db, compra.local_id, current_user.tenant_id)
+    if not caja:
+        raise HTTPException(status_code=400, detail="El local no tiene una caja chica activa")
+    boleta = db.query(models.TipoDocumento).filter(models.TipoDocumento.codigo == "BOL").first()
+    if not boleta:
+        raise HTTPException(status_code=400, detail="No existe el tipo de documento boleta (BOL)")
+    ids = [d.producto_id for d in compra.detalles]
+    if len(ids) != len(set(ids)):
+        raise HTTPException(status_code=400, detail="Hay un producto repetido en el detalle.")
+    validos = {pid for (pid,) in db.query(models.Producto.id).filter(
+        models.Producto.id.in_(ids), models.Producto.tenant_id == current_user.tenant_id)}
+    if validos != set(ids):
+        raise HTTPException(status_code=404, detail="Producto no encontrado")
+
+    with _errores_bd_a_400(db, "registrar la compra con boleta"):
+        nueva = models.Compra(
+            proveedor_id=compra.proveedor_id,
+            local_id=compra.local_id,
+            fecha_compra=compra.fecha_compra or datetime.now(timezone.utc),
+            numero_documento=compra.numero_documento,
+            tipo_documento_id=boleta.id,
+            notas=compra.notas,
+            estado="PENDIENTE",
+            caja_chica_id=caja.id,
+            precios_con_iva=True,
+        )
+        db.add(nueva)
+        db.flush()
+        total = Decimal("0")
+        for det in compra.detalles:
+            db.add(models.DetalleCompra(
+                compra_id=nueva.id, producto_id=det.producto_id,
+                cantidad=det.cantidad, precio_unitario=det.precio_unitario,
+            ))
+            total += Decimal(str(det.cantidad)) * Decimal(str(det.precio_unitario))
+        nueva.monto_total = total
+        nueva.total_documento = total
+        db.flush()
+        db.refresh(nueva)
+        ingresar_compra(db, nueva, actualizar_precio_compra=False, user=current_user)
+        db.commit()
+    db.expire_all()
+    return _compra_del_tenant(db, nueva.id, current_user.tenant_id)
+
+
 @router.put("/{compra_id}", response_model=schemas.CompraRead)
 def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session = Depends(get_db), current_user = Depends(get_current_active_user)):
     db_compra = db.query(models.Compra).join(models.Local).filter(
@@ -617,8 +851,7 @@ def update_compra(compra_id: int, compra_data: schemas.CompraCreate, db: Session
         # Cuenta por pagar: valores informados o por defecto (solo FAC/ND)
         if compra_data.total_documento is not None:
             nuevo_total = Decimal(str(compra_data.total_documento))
-            if nuevo_total < cxp.pagado_vigente(db_compra):
-                raise HTTPException(status_code=400, detail="El total de la factura no puede ser menor que lo ya pagado.")
+            _validar_total_factura(db_compra, nuevo_total)
             db_compra.total_documento = nuevo_total
         if compra_data.fecha_vencimiento is not None:
             db_compra.fecha_vencimiento = compra_data.fecha_vencimiento
@@ -692,11 +925,13 @@ def _corregir_cantidades_compra_recibida(db: Session, db_compra: models.Compra, 
 
         db_compra.monto_total = total_compra
 
+        # Boleta de caja chica: el total del documento es la suma (el saldo de la caja lo sigue solo)
+        if db_compra.caja_chica_id is not None:
+            db_compra.total_documento = total_compra
         # Cuenta por pagar: el total de la factura puede corregirse junto con las cantidades
-        if compra_data.total_documento is not None:
+        elif compra_data.total_documento is not None:
             nuevo_total = Decimal(str(compra_data.total_documento))
-            if nuevo_total < cxp.pagado_vigente(db_compra):
-                raise HTTPException(status_code=400, detail="El total de la factura no puede ser menor que lo ya pagado.")
+            _validar_total_factura(db_compra, nuevo_total)
             db_compra.total_documento = nuevo_total
         if compra_data.fecha_vencimiento is not None:
             db_compra.fecha_vencimiento = compra_data.fecha_vencimiento
@@ -724,11 +959,28 @@ def delete_compra(
     if not db_compra:
         raise HTTPException(status_code=404, detail="Compra no encontrada")
     
+    # Una compra pagada con caja chica no se elimina ni forzando: se corrige (add-compras-boleta-caja-chica)
+    if db_compra.caja_chica_id is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede eliminar una compra pagada con caja chica; corrígela."
+        )
+
     # Una compra con pagos (vigentes o anulados) no se elimina: se perdería la trazabilidad
     if db.query(models.PagoCompra).filter(models.PagoCompra.compra_id == db_compra.id).first():
         raise HTTPException(
             status_code=400,
             detail="No se puede eliminar una compra con pagos registrados."
+        )
+
+    # Ni con devoluciones o notas de crédito registradas (add-devolucion-nota-credito-proveedor)
+    if db.query(models.DevolucionProveedor.id).filter(models.DevolucionProveedor.compra_id == db_compra.id).first() or \
+            db.query(models.NotaCreditoProveedor.id).filter(
+                models.NotaCreditoProveedor.compra_id == db_compra.id,
+                models.NotaCreditoProveedor.estado == models.EstadoNCProveedor.REGISTRADA).first():
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede eliminar una compra con devoluciones o notas de crédito registradas."
         )
 
     # Validar si es RECIBIDA y no se está forzando
@@ -758,7 +1010,7 @@ def recibir_compra(compra_id: int, db: Session = Depends(get_db), current_user =
         raise HTTPException(status_code=400, detail="La compra ya fue recibida")
 
     # Inventario, costo promedio y precio de compra (misma lógica que la recepción de OC)
-    ingresar_compra(db, db_compra)
+    ingresar_compra(db, db_compra, user=current_user)
     with _errores_bd_a_400(db, "recibir la compra"):
         db.commit()
     db.expire_all()

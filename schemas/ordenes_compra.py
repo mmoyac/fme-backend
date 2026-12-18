@@ -124,6 +124,9 @@ class ProductoRecepcion(BaseModel):
     nombre: str
     sku: Optional[str] = None
     unidad_compra: Optional[str] = None
+    # Para mostrar cuánto entra al stock: 2 sacos × 25 = 50 kg
+    factor_conversion: float = 1
+    unidad_stock: Optional[str] = None
 
 
 class LineaConteoVista(BaseModel):

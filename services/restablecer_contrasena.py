@@ -17,6 +17,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 import httpx
+
+from services.n8n_switch import bloqueado
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -74,6 +76,8 @@ def _usuario(db: Session, email: str) -> User | None:
 
 
 def _post(payload: dict) -> None:
+    if bloqueado("restablecer-contrasena", payload):
+        return
     try:
         with httpx.Client(timeout=10) as c:
             r = c.post(N8N_WEBHOOK_RESTABLECER_CONTRASENA, json=payload)

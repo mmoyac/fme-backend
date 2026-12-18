@@ -34,6 +34,7 @@ def _cargas_pedido(ruta=None):
     ]
 
 
+from services.preventa_clientes import es_venta  # add-preventa-clientes-masas
 router = APIRouter()
 
 ESTADOS_CHEQUE_PENDIENTES = ["PENDIENTE", "DEPOSITADO"]
@@ -79,6 +80,7 @@ def listar_cobranza(
                 PedidoModel.tenant_id == tenant_id,
                 PedidoModel.es_pagado == False,
                 PedidoModel.medio_pago.has(permite_cheque=True),
+                es_venta(),  # add-preventa-clientes-masas
             )
             .all()
         )
@@ -303,6 +305,7 @@ def resumen_cobranza(
             PedidoModel.tenant_id == tenant_id,
             PedidoModel.es_pagado == False,
             PedidoModel.medio_pago.has(permite_cheque=True),
+            es_venta(),  # add-preventa-clientes-masas
         )
         .all()
     )

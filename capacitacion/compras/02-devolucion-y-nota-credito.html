@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devoluciones y notas de crédito de proveedor</title>
+<!-- Lección del Centro de Capacitación. Basada en _plantilla.html: al editarla, actualizar "Última revisión". -->
+<style>
+  :root {
+    /* Paleta del backoffice (tailwind: slate-900/800/700, primary, secondary, accent) */
+    --primario: #5ec8f2; --primario-osc: #2b9ccc; --secundario: #45a29a; --acento: #daa520;
+    --texto: #f1f5f9; --suave: #9ca3af; --borde: #334155; --borde-fuerte: #475569;
+    --fondo: #0f172a; --tarjeta: #1e293b; --campo: #334155; --cabecera-tabla: #273449;
+    --ok: #4ade80; --ok-fondo: rgba(34,197,94,.12); --ok-borde: rgba(34,197,94,.45);
+    --error: #f87171; --error-fondo: rgba(239,68,68,.12); --error-borde: rgba(239,68,68,.5);
+    --aviso: #fbbf24; --aviso-fondo: rgba(245,158,11,.12); --aviso-borde: rgba(245,158,11,.45);
+    --info-fondo: rgba(94,200,242,.10); --info-borde: rgba(94,200,242,.4);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--texto);
+         background: var(--fondo); line-height: 1.55; font-size: 15px; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 40px; }
+  header.leccion { background: linear-gradient(135deg, #1e3a5f, #1f4f4b); color: #fff; border-bottom: 3px solid var(--primario);
+         padding: 22px 16px; }
+  header.leccion > div { max-width: 860px; margin: 0 auto; }
+  header.leccion .modulo { text-transform: uppercase; font-size: 12px; letter-spacing: .08em; color: var(--primario); font-weight: 700; }
+  header.leccion h1 { margin: 4px 0 6px; font-size: 26px; line-height: 1.2; }
+  header.leccion .meta { font-size: 13px; opacity: .92; }
+  h2 { font-size: 20px; margin: 32px 0 10px; }
+  h3 { font-size: 16px; margin: 20px 0 8px; }
+  .tarjeta { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 12px; padding: 16px 18px; margin: 14px 0; }
+  .objetivos { background: var(--info-fondo); border-color: var(--info-borde); }
+  .objetivos ul { margin: 6px 0 0; padding-left: 20px; }
+  .tip, .advertencia { border-radius: 10px; padding: 12px 14px 12px 44px; margin: 14px 0; position: relative; }
+  .tip { background: var(--ok-fondo); border: 1px solid var(--ok-borde); }
+  .advertencia { background: var(--aviso-fondo); border: 1px solid var(--aviso-borde); }
+  .tip::before, .advertencia::before { position: absolute; left: 14px; top: 11px; font-size: 18px; }
+  .tip::before { content: "💡"; }
+  .advertencia::before { content: "⚠️"; }
+  .ui-boton { display: inline-block; background: var(--primario); color: #0f172a; border-radius: 6px; padding: 1px 8px;
+              font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .ui-boton.sec { background: var(--campo); color: var(--texto); border: 1px solid var(--borde-fuerte); }
+  .ui-tab { display: inline-block; border-bottom: 2px solid var(--primario); padding: 0 4px; font-weight: 600; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; background: var(--tarjeta); }
+  th, td { border: 1px solid var(--borde); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--cabecera-tabla); }
+  .tabla-scroll { overflow-x: auto; }
+  .chip { display: inline-block; border-radius: 999px; padding: 1px 9px; font-size: 12px; font-weight: 600; }
+  button { font: inherit; cursor: pointer; }
+
+  /* Paso a paso */
+  .pasos .paso { display: none; }
+  .pasos .paso.activo { display: block; }
+  .pasos .paso h3 { margin-top: 0; }
+  .pasos-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .pasos-barra { height: 6px; background: var(--borde); border-radius: 3px; overflow: hidden; margin-bottom: 14px; }
+  .pasos-barra > i { display: block; height: 100%; background: var(--primario); transition: width .25s; }
+  .btn { border: 1px solid var(--borde-fuerte); background: var(--campo); color: var(--texto); border-radius: 8px; padding: 7px 14px; }
+  .btn.prim { background: var(--primario); border-color: var(--primario); color: #0f172a; font-weight: 600; }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  /* Quiz */
+  .quiz .pregunta { font-weight: 600; margin: 0 0 10px; }
+  .quiz .opciones { display: grid; gap: 8px; }
+  .quiz .opciones button { text-align: left; border: 1px solid var(--borde-fuerte); background: var(--campo); color: var(--texto); border-radius: 8px; padding: 9px 12px; }
+  .quiz .opciones button:hover:not(:disabled) { border-color: var(--primario); }
+  .quiz .opciones button.correcta { background: var(--ok-fondo); border-color: var(--ok); }
+  .quiz .opciones button:disabled { cursor: default; }
+  .quiz .opciones button.incorrecta { background: var(--error-fondo); border-color: var(--error); }
+  .quiz .feedback { margin: 10px 0 0; font-size: 14px; }
+  .quiz .feedback.ok { color: var(--ok); }
+  .quiz .feedback.mal { color: var(--error); }
+  .quiz-resumen { font-weight: 600; text-align: center; padding: 14px; }
+  @media (max-width: 520px) { header.leccion h1 { font-size: 22px; } }
+</style>
+</head>
+<body>
+<header class="leccion"><div>
+  <div class="modulo">Compras · Lección 2</div>
+  <h1>Devoluciones y notas de crédito de proveedor</h1>
+  <div class="meta">⏱ 8 minutos · Última revisión: 2026-12-17</div>
+</div></header>
+
+<main>
+  <section class="tarjeta objetivos">
+    <strong>Al terminar vas a saber:</strong>
+    <ul>
+      <li>Qué hacer si la mercadería viene mala <strong>al recibirla</strong> y si te das cuenta <strong>después</strong>.</li>
+      <li>Por qué la nota de crédito (NC) la emite el proveedor y cómo se registra cuando llega.</li>
+      <li>Cómo una NC baja la deuda sin cambiar el total de la factura.</li>
+      <li>Cómo seguir las NC que el proveedor todavía no envía.</li>
+    </ul>
+  </section>
+
+  <h2>Dos casos, un mismo final</h2>
+  <p>Facturaron 40 kg de queso y 5 kg vienen malos. En los dos casos el <strong>proveedor debe emitir una nota de crédito</strong>
+    por lo que no te quedas. Lo que cambia es <strong>cuándo</strong> lo detectas:</p>
+  <div class="tabla-scroll"><table>
+    <tr><th></th><th>Caso 1: al recibir</th><th>Caso 2: después de recibir</th></tr>
+    <tr><td>Quién lo hace</td><td>Quien recibe la OC, en la recepción</td><td>Un administrador, desde el detalle de la compra</td></tr>
+    <tr><td>Stock</td><td>Entran solo 35 kg</td><td>Entraron 40 kg y salen 5 kg con una devolución</td></tr>
+    <tr><td>La compra</td><td>Queda con 35 kg</td><td>Sigue con 40 kg (coincide con la factura) y muestra "devuelto 5"</td></tr>
+    <tr><td>Nota de crédito</td><td colspan="2">Queda <span class="chip" style="background:#78350f">Pendiente</span> sola, por el monto esperado (5 kg × precio neto + IVA)</td></tr>
+  </table></div>
+
+  <h2>Caso 1: rechazar al recibir</h2>
+  <div class="tarjeta pasos">
+    <div class="paso"><h3>1. Cuenta lo que llegó</h3>
+      <p>En la recepción de la OC escribe en <strong>Llegó</strong> todo lo que trajo el proveedor (40). La tarjeta muestra cuánto entra al stock.</p></div>
+    <div class="paso"><h3>2. Marca el rechazo</h3>
+      <p>Marca <strong>rechazo</strong>, escribe cuántos rechazas (5) y el <strong>motivo</strong> (obligatorio, por ejemplo "mal estado").
+        El texto verde pasa a <em>"= 35 kg al stock"</em>.</p></div>
+    <div class="paso"><h3>3. Confirma</h3>
+      <p>Al confirmar entran 35 kg al stock y la compra queda con una <strong>NC pendiente</strong> por los 5 kg.
+        Devuelve la mercadería mala al transportista y pídele al proveedor la nota de crédito.</p></div>
+  </div>
+
+  <h2>Caso 2: devolver después de recibir (administradores)</h2>
+  <div class="tarjeta pasos">
+    <div class="paso"><h3>1. Abre la compra</h3>
+      <p>En Compras, abre el detalle de la compra y presiona <span class="ui-boton" style="background:#d97706;color:#fff">Devolver al proveedor</span>.</p></div>
+    <div class="paso"><h3>2. Cantidades y motivo</h3>
+      <p>Escribe cuánto devuelves de cada producto, <strong>en su unidad de compra</strong> (sacos, kg…). Debajo verás cuánto sale del stock
+        (1 saco de 25 kg = 25 kg). El motivo es obligatorio. No puedes devolver más de lo comprado ni más de lo que hay en el local.</p></div>
+    <div class="paso"><h3>3. Registra</h3>
+      <p>El stock baja y en el Historial de inventario queda un movimiento <span class="chip" style="background:#dc2626">Devolución a proveedor</span>.
+        La compra queda con una <strong>NC pendiente</strong> por lo devuelto.</p></div>
+    <div class="paso"><h3>4. ¿Te equivocaste?</h3>
+      <p>Presiona <span class="ui-boton sec">Anular</span> en la devolución, con motivo: la mercadería vuelve al stock y la NC pendiente se descarta.
+        Si la NC ya se registró, primero hay que anularla.</p></div>
+  </div>
+
+  <h2>Cuando llega la nota de crédito</h2>
+  <p>En el detalle de la compra, sección <strong>Notas de crédito del proveedor</strong>, presiona <span class="ui-boton">Registrar</span> en la NC pendiente
+    y completa el <strong>número</strong>, la <strong>fecha</strong> y el <strong>monto real con IVA</strong> del documento (puede diferir unos pesos del esperado).</p>
+  <ul>
+    <li>La deuda pasa a ser <strong>total de la factura − notas de crédito</strong>. El total de la factura no se cambia.</li>
+    <li>Si la compra viene de una OC y con la NC cuadra, queda <strong>conciliada sola</strong> ("Cuadra con la OC y NC n.º …").</li>
+    <li>Si el proveedor facturó solo lo aceptado (no habrá NC), presiona <span class="ui-boton sec">Descartar</span> e indica por qué.</li>
+    <li>¿Una NC que no viene de un rechazo ni de una devolución (por ejemplo, un descuento)? Usa <span class="ui-boton sec">+ Agregar nota de crédito</span>.</li>
+  </ul>
+  <div class="tarjeta">
+    <strong>Calcula la deuda</strong>
+    <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:8px">
+      <label>Total factura ($) <input type="number" id="d-fac" value="266084"></label>
+      <label>Notas de crédito ($) <input type="number" id="d-nc" value="33260"></label>
+      <label>Pagado ($) <input type="number" id="d-pag" value="0"></label>
+    </div>
+    <p id="d-res" style="font-weight:600;margin:10px 0 0"></p>
+  </div>
+  <div class="tip">En <strong>Cuentas por pagar</strong>, el filtro <strong>Con NC pendiente</strong> muestra las facturas que esperan una nota de crédito.
+    Revísalo antes de pagar: así no pagas mercadería que devolviste.</div>
+  <div class="advertencia">Si pagaste la factura completa y después llega la NC, la compra queda pagada y muestra un <strong>saldo a favor</strong>.
+    El sistema no lo descuenta de otras facturas: acuérdalo con el proveedor.</div>
+
+  <h2>Pon a prueba lo aprendido</h2>
+  <div class="tarjeta quiz">
+    <p class="pregunta">1. Al recibir ves 5 kg de queso en mal estado. ¿Qué haces?</p>
+    <div class="opciones">
+      <button data-explica="Si escribes 35 en Llegó, no queda registro del rechazo ni de la NC que se debe pedir.">Escribo 35 en "Llegó"</button>
+      <button data-ok data-explica="Así entran 35 kg al stock, queda el motivo y la NC pendiente por los 5 kg.">Escribo 40 en "Llegó" y rechazo 5 con motivo</button>
+    </div>
+  </div>
+  <div class="tarjeta quiz">
+    <p class="pregunta">2. La factura es de $266.084 y llega una NC de $33.260. ¿Qué haces con el total de la factura?</p>
+    <div class="opciones">
+      <button data-explica="El total de la factura no se toca: así se mantiene igual al documento.">Lo cambio a $232.824</button>
+      <button data-ok data-explica="Se registra la NC: la deuda baja a $232.824 y la factura sigue en $266.084.">Nada: registro la NC y la deuda baja sola</button>
+    </div>
+  </div>
+  <div class="tarjeta quiz">
+    <p class="pregunta">3. Dos días después de recibir, aparecen 2 sacos de harina con humedad. ¿Qué haces?</p>
+    <div class="opciones">
+      <button data-explica="Corregir la compra la deja distinta de la factura. La corrección es solo para errores de digitación.">Corrijo la cantidad de la compra</button>
+      <button data-ok data-explica="La devolución saca los 50 kg del stock, deja la compra igual a la factura y una NC pendiente.">Registro una devolución al proveedor de 2 sacos</button>
+    </div>
+  </div>
+  <div class="tarjeta quiz-resumen"></div>
+</main>
+
+<script>
+(function () {
+  function $(id) { return document.getElementById(id); }
+  function pesos(n) { return (n < 0 ? "-$" : "$") + Math.abs(Math.round(n)).toLocaleString("es-CL"); }
+  function calc() {
+    var f = parseFloat($("d-fac").value) || 0, nc = parseFloat($("d-nc").value) || 0, p = parseFloat($("d-pag").value) || 0;
+    var deuda = f - nc, saldo = Math.max(deuda - p, 0), favor = Math.max(p - deuda, 0);
+    $("d-res").textContent = "Deuda: " + pesos(deuda) + " · Saldo por pagar: " + pesos(saldo) + (favor > 0 ? " · Saldo a favor: " + pesos(favor) : "");
+    $("d-res").style.color = favor > 0 ? "#7dd3fc" : "#4ade80";
+  }
+  ["d-fac", "d-nc", "d-pag"].forEach(function (id) { $(id).oninput = calc; });
+  calc();
+})();
+</script>
+
+<script>
+(function () {
+  // --- Paso a paso ---
+  document.querySelectorAll(".pasos").forEach(function (cont) {
+    var pasos = cont.querySelectorAll(".paso");
+    if (!pasos.length) return;
+    var i = 0;
+    var barra = document.createElement("div"); barra.className = "pasos-barra"; barra.innerHTML = "<i></i>";
+    cont.insertBefore(barra, cont.firstChild);
+    var nav = document.createElement("div"); nav.className = "pasos-nav";
+    nav.innerHTML = '<button class="btn" type="button">← Anterior</button><span></span><button class="btn prim" type="button">Siguiente →</button>';
+    cont.appendChild(nav);
+    var ant = nav.children[0], txt = nav.children[1], sig = nav.children[2];
+    function mostrar() {
+      pasos.forEach(function (p, k) { p.classList.toggle("activo", k === i); });
+      txt.textContent = "Paso " + (i + 1) + " de " + pasos.length;
+      barra.firstChild.style.width = ((i + 1) / pasos.length * 100) + "%";
+      ant.disabled = i === 0; sig.disabled = i === pasos.length - 1;
+      avisarAlto();
+    }
+    ant.onclick = function () { if (i > 0) { i--; mostrar(); } };
+    sig.onclick = function () { if (i < pasos.length - 1) { i++; mostrar(); } };
+    mostrar();
+  });
+
+  // --- Quiz ---
+  var quizzes = document.querySelectorAll(".quiz");
+  function actualizarResumen() {
+    var resp = 0, ok = 0;
+    quizzes.forEach(function (q) { if (q.dataset.respondida) { resp++; if (q.dataset.respondida === "ok") ok++; } });
+    document.querySelectorAll(".quiz-resumen").forEach(function (r) {
+      r.textContent = resp < quizzes.length
+        ? "Respondiste " + resp + " de " + quizzes.length + " preguntas."
+        : (ok === quizzes.length ? "🎉 ¡" + ok + " de " + quizzes.length + " correctas! Dominas esta lección."
+                                 : ok + " de " + quizzes.length + " correctas. Revisa las explicaciones y vuelve a intentarlo cuando quieras.");
+    });
+  }
+  quizzes.forEach(function (q) {
+    var botones = q.querySelectorAll(".opciones button");
+    var fb = q.querySelector(".feedback");
+    if (!fb) { fb = document.createElement("p"); fb.className = "feedback"; q.appendChild(fb); }
+    botones.forEach(function (b) {
+      b.type = "button";
+      b.onclick = function () {
+        if (q.dataset.respondida) return;
+        var ok = b.hasAttribute("data-ok");
+        q.dataset.respondida = ok ? "ok" : "mal";
+        botones.forEach(function (x) { x.disabled = true; if (x.hasAttribute("data-ok")) x.classList.add("correcta"); });
+        if (!ok) b.classList.add("incorrecta");
+        fb.className = "feedback " + (ok ? "ok" : "mal");
+        fb.textContent = (ok ? "✔ Correcto. " : "✘ No es correcto. ") + (b.dataset.explica || "");
+        var reintentar = document.createElement("button");
+        reintentar.className = "btn"; reintentar.type = "button"; reintentar.textContent = "Intentar de nuevo";
+        reintentar.style.marginTop = "8px";
+        reintentar.onclick = function () {
+          delete q.dataset.respondida; fb.textContent = ""; fb.className = "feedback"; reintentar.remove();
+          botones.forEach(function (x) { x.disabled = false; x.classList.remove("correcta", "incorrecta"); });
+          actualizarResumen(); avisarAlto();
+        };
+        if (!ok) q.appendChild(reintentar);
+        actualizarResumen(); avisarAlto();
+      };
+    });
+  });
+  actualizarResumen();
+
+  // --- Alto del iframe: el visor del backoffice ajusta su altura con este mensaje ---
+  function avisarAlto() {
+    // Alto del contenido (no del viewport), para que el iframe también pueda achicarse
+    var alto = Math.ceil(document.body.getBoundingClientRect().height);
+    try { parent.postMessage({ tipo: "capacitacion:alto", alto: alto }, "*"); } catch (e) {}
+  }
+  window.avisarAlto = avisarAlto;
+  window.addEventListener("load", avisarAlto);
+  if (window.ResizeObserver) new ResizeObserver(avisarAlto).observe(document.body);
+})();
+</script>
+</body>
+</html>

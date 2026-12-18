@@ -89,7 +89,7 @@
 <header class="leccion"><div>
   <div class="modulo">Inventario · Lección 6</div>
   <h1>Historial de movimientos</h1>
-  <div class="meta">⏱ 6 minutos · Última revisión: 2026-11-18</div>
+  <div class="meta">⏱ 6 minutos · Última revisión: 2026-12-17</div>
 </div></header>
 
 <main>
@@ -112,6 +112,9 @@
   <tr><td><span class="chip morado">Pedido</span></td><td>El descuento de stock de un pedido de venta (nota <em>"Descuento por pedido #N"</em>, usuario <em>sistema</em>).</td><td>Local que despacha → —</td></tr>
   <tr><td><span class="chip amar">Ajuste</span></td><td>La devolución de stock al cancelar un pedido (nota <em>"Devolución por cancelación de pedido #N"</em>).</td><td>— → local</td></tr>
   <tr><td><span class="chip amar">Ajuste</span></td><td>Un administrador corrigió la cantidad de una compra ya recibida (nota <em>"Corrección de compra #N: cantidad 10 → 8"</em>). Se mueve solo la diferencia.</td><td>— → local si subió · local → — si bajó</td></tr>
+  <tr><td><span class="chip" style="background:#059669">Compra</span></td><td>Una compra entró al stock: recepción de una orden de compra, compra recibida o compra con boleta (nota <em>"Compra #N · doc …"</em>; si se compró en sacos, <em>"2 × 25"</em>).</td><td>— → local</td></tr>
+  <tr><td><span class="chip" style="background:#dc2626">Devolución a proveedor</span></td><td>Un administrador devolvió al proveedor mercadería de una compra ya recibida (nota <em>"Devolución #N de compra #M · motivo"</em>).</td><td>Local → —</td></tr>
+  <tr><td><span class="chip gris">Anulación de devolución</span></td><td>Se anuló una devolución a proveedor: la mercadería vuelve al local.</td><td>— → local</td></tr>
   <tr><td><span class="chip naranjo">Merma</span></td><td>Una merma registrada desde Existencias (nota = el motivo).</td><td>Local → —</td></tr>
   <tr><td><span class="chip teal">Ajuste por conteo</span></td><td>Finalizar un conteo con diferencias. Trae el enlace <em>"Ver conteo #N"</em>.</td><td>Local → — si faltaba · — → local si sobraba</td></tr>
   <tr><td><span class="chip gris">PRODUCCION</span></td><td>Órdenes de producción: consumo de insumos (cantidad negativa) y producto terminado.</td><td>—</td></tr>
@@ -123,7 +126,7 @@
 <div class="tarjeta pasos">
   <div class="paso"><h3>1. Busca el producto</h3><p>Escribe en <em>"Buscar producto o SKU..."</em>. La lista se actualiza sola mientras escribes.</p></div>
   <div class="paso"><h3>2. Filtra por local</h3><p><strong>"Filtrar por Local"</strong> muestra los movimientos donde ese local aparece como origen <strong>o</strong> como destino. Si tu usuario pertenece a un local, ya ves solo los del tuyo.</p></div>
-  <div class="paso"><h3>3. Filtra por tipo</h3><p><strong>"Filtrar por Tipo"</strong>: Transferencia, Pedido, Ajuste, Merma o Ajuste por conteo.</p></div>
+  <div class="paso"><h3>3. Filtra por tipo</h3><p><strong>"Filtrar por Tipo"</strong>: Transferencia, Pedido, Ajuste, Merma, Ajuste por conteo, Compra o Devolución a proveedor.</p></div>
   <div class="paso"><h3>4. Lee la fila</h3><p>En el computador cada fila muestra <strong>Fecha</strong>, <strong>Tipo</strong>, <strong>Producto</strong>, <strong>Origen → Destino</strong>, <strong>Cant.</strong>, <strong>Usuario</strong> y <strong>Notas</strong> (si un texto no cabe, pasa el mouse por encima para verlo completo). En el celular cada movimiento es una tarjeta con el producto, la cantidad y el tipo arriba, y debajo el recorrido, la fecha, el usuario y las notas. Las notas suelen decir el motivo o el número de pedido, solicitud o conteo.</p></div>
   <div class="paso"><h3>5. Resumen</h3><p>Arriba, las tarjetas muestran cuántos movimientos hay en total y cuántos son Transferencias, Por Pedidos y Ajustes, según los filtros que aplicaste.</p></div>
 </div>
