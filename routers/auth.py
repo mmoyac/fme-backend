@@ -362,13 +362,23 @@ def get_user_menu(current_user: User = Depends(get_current_active_user), db: Ses
     """
     Obtiene los items de menú permitidos para el rol del usuario actual,
     excluyendo los de módulos que su tenant no tiene contratados.
+
+    Superadmin: además ve todos los ítems de los módulos contratados por el tenant,
+    aunque su rol no los tenga asignados (así ve cada módulo apenas se activa).
+    Los ítems sin módulo siguen dependiendo de los permisos de su rol.
     """
     role = current_user.role
-    if not role:
+    if not role and not current_user.is_superadmin:
         return []
 
     contratados = modulos_de_tenant(db, current_user.tenant_id)
-    visibles = [m for m in role.menus if m.modulo is None or m.modulo in contratados]
+    visibles = [m for m in (role.menus if role else []) if m.modulo is None or m.modulo in contratados]
+    if current_user.is_superadmin and contratados:
+        ya = {m.id for m in visibles}
+        visibles += [
+            m for m in db.query(MenuItemModel).filter(MenuItemModel.modulo.in_(list(contratados))).all()
+            if m.id not in ya
+        ]
     # Ordenar por campo 'orden'
     return sorted(visibles, key=lambda x: x.orden or 0)
 
